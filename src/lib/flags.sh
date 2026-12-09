@@ -88,6 +88,7 @@ KARTOOS_UI_TOOL_START_MS=""
 KARTOOS_UI_TOOL_LIVE=0
 KARTOOS_TOOL_INTERRUPTED=0
 KARTOOS_ACTIVE_TOOL=""
+KARTOOS_UI_TOOL_STARTS=()
 KARTOOS_LAST_SIGINT_MS=0
 KARTOOS_CTRL_OWNER=0
 KARTOOS_CURRENT_STAGE="${KARTOOS_CURRENT_STAGE:-unknown}"
@@ -101,7 +102,9 @@ _kartoos_ui_event() {
 }
 
 kartoos_cleanup_ctrl() {
-  if [[ "${KARTOOS_CTRL_OWNER:-0}" -eq 1 && -n "${KARTOOS_CTRL_DIR:-}" && -d "${KARTOOS_CTRL_DIR}" ]]; then
+  # Background command subshells inherit the owner flag. Only the process that
+  # created the directory may remove the shared semaphore/control files.
+  if [[ "${KARTOOS_CTRL_OWNER:-0}" -eq 1 && "${BASH_SUBSHELL:-0}" -eq 0 && -n "${KARTOOS_CTRL_DIR:-}" && -d "${KARTOOS_CTRL_DIR}" ]]; then
     rm -rf -- "${KARTOOS_CTRL_DIR}"
   fi
 }
@@ -267,6 +270,40 @@ _kartoos_ui_finish_tool_line() {
   _kartoos_append_log "$text"
 }
 
+_kartoos_ui_tool_elapsed() {
+  local tool="$1" start_ms="" idx
+  KARTOOS_UI_LAST_ELAPSED=""
+  for ((idx = 0; idx + 1 < ${#KARTOOS_UI_TOOL_STARTS[@]}; idx += 2)); do
+    if [[ "${KARTOOS_UI_TOOL_STARTS[$idx]}" == "$tool" ]]; then
+      start_ms="${KARTOOS_UI_TOOL_STARTS[$((idx + 1))]}"
+      KARTOOS_UI_TOOL_STARTS=("${KARTOOS_UI_TOOL_STARTS[@]:0:idx}" "${KARTOOS_UI_TOOL_STARTS[@]:$((idx + 2))}")
+      break
+    fi
+  done
+  if [[ -z "$start_ms" && "${KARTOOS_ACTIVE_TOOL:-}" == "$tool" ]]; then
+    start_ms="${KARTOOS_UI_TOOL_START_MS:-}"
+  fi
+  if [[ "${KARTOOS_ACTIVE_TOOL:-}" == "$tool" ]]; then
+    KARTOOS_ACTIVE_TOOL=""
+    KARTOOS_TOOL_INTERRUPTED=0
+    KARTOOS_UI_TOOL_START_MS=""
+  fi
+  if [[ -n "$start_ms" ]]; then
+    KARTOOS_UI_LAST_ELAPSED="$(_kartoos_format_duration "$start_ms")"
+  fi
+}
+
+_kartoos_ui_tool_record_start() {
+  local tool="$1" start_ms="$2" idx
+  for ((idx = 0; idx + 1 < ${#KARTOOS_UI_TOOL_STARTS[@]}; idx += 2)); do
+    if [[ "${KARTOOS_UI_TOOL_STARTS[$idx]}" == "$tool" ]]; then
+      KARTOOS_UI_TOOL_STARTS[$((idx + 1))]="$start_ms"
+      return 0
+    fi
+  done
+  KARTOOS_UI_TOOL_STARTS+=("$tool" "$start_ms")
+}
+
 kartoos_ui_tool_start() {
   local tool="$1"
   _kartoos_ui_event running "$tool"
@@ -274,11 +311,13 @@ kartoos_ui_tool_start() {
     KARTOOS_TOOL_INTERRUPTED=0
     KARTOOS_ACTIVE_TOOL="$tool"
     KARTOOS_UI_TOOL_START_MS="$(_kartoos_now_ms)"
+    _kartoos_ui_tool_record_start "$tool" "$KARTOOS_UI_TOOL_START_MS"
     return 0
   }
   KARTOOS_TOOL_INTERRUPTED=0
   KARTOOS_ACTIVE_TOOL="$tool"
   KARTOOS_UI_TOOL_START_MS="$(_kartoos_now_ms)"
+  _kartoos_ui_tool_record_start "$tool" "$KARTOOS_UI_TOOL_START_MS"
   local clock_now
   clock_now="$(_kartoos_clock)"
   local text
@@ -301,16 +340,12 @@ kartoos_ui_tool_done() {
   local detail="${2:-done}"
   _kartoos_ui_event completed "$tool" "$detail"
   [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && {
-    KARTOOS_ACTIVE_TOOL=""; KARTOOS_TOOL_INTERRUPTED=0; KARTOOS_UI_TOOL_START_MS=""
+    _kartoos_ui_tool_elapsed "$tool"
     return 0
   }
-  KARTOOS_ACTIVE_TOOL=""
-  KARTOOS_TOOL_INTERRUPTED=0
   local elapsed=""
-  if [[ -n "${KARTOOS_UI_TOOL_START_MS:-}" ]]; then
-    elapsed="$(_kartoos_format_duration "$KARTOOS_UI_TOOL_START_MS")"
-    KARTOOS_UI_TOOL_START_MS=""
-  fi
+  _kartoos_ui_tool_elapsed "$tool"
+  elapsed="$KARTOOS_UI_LAST_ELAPSED"
   local msg="$detail"
   if [[ -n "$elapsed" ]]; then
     msg="${msg} (${elapsed})"
@@ -325,16 +360,12 @@ kartoos_ui_tool_timeout() {
   local detail="${2:-time limit reached}"
   _kartoos_ui_event timeout "$tool" "$detail"
   [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && {
-    KARTOOS_ACTIVE_TOOL=""; KARTOOS_TOOL_INTERRUPTED=0; KARTOOS_UI_TOOL_START_MS=""
+    _kartoos_ui_tool_elapsed "$tool"
     return 0
   }
-  KARTOOS_ACTIVE_TOOL=""
-  KARTOOS_TOOL_INTERRUPTED=0
   local elapsed=""
-  if [[ -n "${KARTOOS_UI_TOOL_START_MS:-}" ]]; then
-    elapsed="$(_kartoos_format_duration "$KARTOOS_UI_TOOL_START_MS")"
-    KARTOOS_UI_TOOL_START_MS=""
-  fi
+  _kartoos_ui_tool_elapsed "$tool"
+  elapsed="$KARTOOS_UI_LAST_ELAPSED"
   local msg="timed out (${detail})"
   if [[ -n "$elapsed" ]]; then
     msg="${msg} (${elapsed})"
@@ -348,16 +379,12 @@ kartoos_ui_tool_fail() {
   local tool="$1"
   _kartoos_ui_event error "$tool"
   [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && {
-    KARTOOS_ACTIVE_TOOL=""; KARTOOS_TOOL_INTERRUPTED=0; KARTOOS_UI_TOOL_START_MS=""
+    _kartoos_ui_tool_elapsed "$tool"
     return 0
   }
-  KARTOOS_ACTIVE_TOOL=""
-  KARTOOS_TOOL_INTERRUPTED=0
   local elapsed=""
-  if [[ -n "${KARTOOS_UI_TOOL_START_MS:-}" ]]; then
-    elapsed="$(_kartoos_format_duration "$KARTOOS_UI_TOOL_START_MS")"
-    KARTOOS_UI_TOOL_START_MS=""
-  fi
+  _kartoos_ui_tool_elapsed "$tool"
+  elapsed="$KARTOOS_UI_LAST_ELAPSED"
   local msg="error"
   if [[ -n "$elapsed" ]]; then
     msg="error (${elapsed})"
@@ -372,12 +399,10 @@ kartoos_ui_tool_skip() {
   local detail="${2:-}"
   _kartoos_ui_event skipped "$tool" "$detail"
   [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && {
-    KARTOOS_ACTIVE_TOOL=""; KARTOOS_TOOL_INTERRUPTED=0; KARTOOS_UI_TOOL_START_MS=""
+    _kartoos_ui_tool_elapsed "$tool"
     return 0
   }
-  KARTOOS_ACTIVE_TOOL=""
-  KARTOOS_TOOL_INTERRUPTED=0
-  KARTOOS_UI_TOOL_START_MS=""
+  _kartoos_ui_tool_elapsed "$tool"
   local msg="skipped"
   if [[ -n "$detail" ]]; then
     msg="skipped (${detail})"
@@ -533,7 +558,7 @@ EOF
     [[ -n "$out_disp" ]] && _kartoos_banner_wrap_kv "Output" "$out_disp" ""
   fi
   printf '%s╚════════════════════════════════════════════════════════════════════╝%s\n' "$KARTOOS_CLR_CYAN" "$KARTOOS_CLR_RESET"
-  printf '%s  Tip: Ctrl+C skips current tool  |  Ctrl+P pauses/resumes scan\n' "$KARTOOS_CLR_YELLOW"
+  printf '%s  Tip: Ctrl+C skips current tool(s)  |  Ctrl+P pauses/resumes scan\n' "$KARTOOS_CLR_YELLOW"
   printf '       Ctrl+C twice within 2s aborts | Max 3 commands at once (2 low-bandwidth)\n'
   printf '       Modules run one by one%s\n' "$KARTOOS_CLR_RESET"
 }

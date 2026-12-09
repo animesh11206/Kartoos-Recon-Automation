@@ -27,6 +27,7 @@ dnsx_ok=1
 
 tool_failures=0
 _last_merge_summary="0 found (0 new)"
+KARTOOS_ACTIVE_PARALLEL_PIDS=()
 
 # Mode calibration for stage 1 discovery timeouts and permutation limits
 passive_tool_timeout=1200
@@ -126,7 +127,18 @@ fi
 
 stage_tmp="$(mktemp -d)"
 _cleanup_01_discovery() {
+  local pid
   _kartoos_restore_pause_tty
+  if (( ${#KARTOOS_ACTIVE_PARALLEL_PIDS[@]} > 0 )); then
+    if [[ ! -f "${KARTOOS_CTRL_DIR}/abort" ]]; then
+      : > "${KARTOOS_CTRL_DIR}/skip-current" 2>/dev/null || true
+    fi
+    for pid in "${KARTOOS_ACTIVE_PARALLEL_PIDS[@]}"; do
+      wait "$pid" 2>/dev/null || true
+    done
+    rm -f "${KARTOOS_CTRL_DIR}/skip-current" 2>/dev/null || true
+    KARTOOS_ACTIVE_PARALLEL_PIDS=()
+  fi
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -169,6 +181,7 @@ _run_passive_subdomains() {
   local sf_pid="" af_pid="" ch_pid="" gh_pid=""
   local -a passive_pids=()
 
+  KARTOOS_ACTIVE_PARALLEL_PIDS=()
   KARTOOS_PARALLEL_GROUP=1
   KARTOOS_CENTRAL_PAUSE=1
   export KARTOOS_PARALLEL_GROUP KARTOOS_CENTRAL_PAUSE
@@ -178,27 +191,32 @@ _run_passive_subdomains() {
   KARTOOS_ACTIVE_TOOL=subfinder KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool subfinder -d "$target" -all -silent -o "$sf_out" >/dev/null 2>&1 &
   sf_pid=$!
   passive_pids+=("$sf_pid")
+  KARTOOS_ACTIVE_PARALLEL_PIDS+=("$sf_pid")
   KARTOOS_ACTIVE_TOOL=assetfinder KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool assetfinder --subs-only "$target" > "$af_raw" 2>/dev/null &
   af_pid=$!
   passive_pids+=("$af_pid")
+  KARTOOS_ACTIVE_PARALLEL_PIDS+=("$af_pid")
 
   if kartoos_tool_has_key chaos; then
     kartoos_ui_tool_start "chaos"
     KARTOOS_ACTIVE_TOOL=chaos KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool chaos -d "$target" -silent -o "$ch_out" >/dev/null 2>&1 &
     ch_pid=$!
     passive_pids+=("$ch_pid")
+    KARTOOS_ACTIVE_PARALLEL_PIDS+=("$ch_pid")
   fi
   if kartoos_tool_has_key github-subdomains; then
     kartoos_ui_tool_start "github-subdomains"
     KARTOOS_ACTIVE_TOOL=github-subdomains KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool github-subdomains -d "$target" -k -o "$gh_out" >/dev/null 2>&1 &
     gh_pid=$!
     passive_pids+=("$gh_pid")
+    KARTOOS_ACTIVE_PARALLEL_PIDS+=("$gh_pid")
   fi
   kartoos_wait_parallel_jobs "${passive_pids[@]}"
   [[ -n "$sf_pid" ]] && { wait "$sf_pid" || sf_rc=$?; }
   [[ -n "$af_pid" ]] && { wait "$af_pid" || af_rc=$?; }
   [[ -n "$ch_pid" ]] && { wait "$ch_pid" || ch_rc=$?; }
   [[ -n "$gh_pid" ]] && { wait "$gh_pid" || gh_rc=$?; }
+  KARTOOS_ACTIVE_PARALLEL_PIDS=()
   KARTOOS_PARALLEL_GROUP=0
   export KARTOOS_PARALLEL_GROUP
 
@@ -254,8 +272,7 @@ _run_passive_subdomains() {
       kartoos_ui_tool_fail "chaos"
     fi
   else
-    tool_failures=$((tool_failures + 1))
-    kartoos_ui_tool_fail "chaos"
+    kartoos_ui_tool_skip "chaos" "API key not configured"
   fi
 
   if kartoos_tool_has_key github-subdomains; then
@@ -272,8 +289,7 @@ _run_passive_subdomains() {
       kartoos_ui_tool_fail "github-subdomains"
     fi
   else
-    tool_failures=$((tool_failures + 1))
-    kartoos_ui_tool_fail "github-subdomains"
+    kartoos_ui_tool_skip "github-subdomains" "GitHub token not configured"
   fi
 
   local crt_json="${stage_tmp}/crtsh.json"

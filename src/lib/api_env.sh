@@ -344,8 +344,8 @@ _kartoos_restore_pause_tty() {
 _kartoos_run_controlled_inner() {
   local tty_state="" child_pid="" key="" rc=0 paused=0
 
-  # In orchestrated concurrent stages the parent owns the keyboard. Children
-  # watch a shared pause marker instead of racing to read /dev/tty themselves.
+  # For a concurrent command group, the parent owns the keyboard. Child
+  # commands watch a shared pause marker instead of racing to read /dev/tty.
   if [[ "${KARTOOS_CENTRAL_PAUSE:-0}" -eq 1 && -n "${KARTOOS_CTRL_DIR:-}" ]]; then
     while :; do
       if [[ -f "${KARTOOS_CTRL_DIR}/abort" || -f "${KARTOOS_CTRL_DIR}/skip-current" || "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]]; then
