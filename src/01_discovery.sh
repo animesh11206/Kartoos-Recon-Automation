@@ -256,6 +256,7 @@ _run_passive_subdomains() {
   local crt_diag="${sub_logs}/crtsh_error.log"
   local crt_rc=0
   local crt_json_ok=0
+  local crt_try_fallback=0
   kartoos_ui_tool_start "crt.sh"
   : > "$crt_diag"
   : > "$crt_json"
@@ -274,29 +275,83 @@ _run_passive_subdomains() {
       | tr '[:space:]' '\n' \
       | _normalize_subs \
       | sort -u > "$crt_out" || true
-    _merge_subs_file "$crt_out" "crt.sh"
-    kartoos_ui_tool_done "crt.sh" "$_last_merge_summary"
+    if [[ -s "$crt_out" ]]; then
+      _merge_subs_file "$crt_out" "crt.sh"
+      kartoos_ui_tool_done "crt.sh" "$_last_merge_summary"
+    else
+      kartoos_log "crt.sh" "valid JSON returned no names matching ${target}; trying Cert Spotter fallback"
+      crt_try_fallback=1
+    fi
   else
-    : > "$crt_out"
     kartoos_log "crt.sh" "primary request failed (curl exit ${crt_rc}); trying Cert Spotter fallback"
+    crt_try_fallback=1
+  fi
+
+  if [[ "$crt_try_fallback" -eq 1 ]]; then
+    : > "$crt_out"
     local cs_json="${stage_tmp}/certspotter.json"
+    local cs_rows="${stage_tmp}/certspotter_rows.jsonl"
     local cs_out="${sub_logs}/certspotter_fallback.txt"
     local cs_rc=0
+    local cs_json_ok=0 cs_page_count=0 cs_page_limit=1 cs_after=""
+    local -a cs_auth_args=()
+    if [[ -n "${CERTSPOTTER_API_KEY:-}" ]]; then
+      local cs_auth_config="${stage_tmp}/certspotter-curl.conf"
+      if (umask 077; printf 'header = "Authorization: Bearer %s"\n' "$CERTSPOTTER_API_KEY" > "$cs_auth_config"); then
+        cs_auth_args=(--config "$cs_auth_config")
+        cs_page_limit=20
+      else
+        cs_rc=1
+      fi
+    fi
     : > "$cs_out"
-    _kartoos_run_controlled curl -fsSL --connect-timeout 15 --max-time 60 --retry 2 --retry-delay 2 --get \
-      --data-urlencode "domain=${target}" --data-urlencode "include_subdomains=true" \
-      --data-urlencode "match_wildcards=true" --data-urlencode "expand=dns_names" \
-      "https://api.certspotter.com/v1/issuances" -o "$cs_json" 2>>"$crt_diag" || cs_rc=$?
-    if [[ "$cs_rc" -eq 0 ]] && jq -e 'type == "array"' "$cs_json" >/dev/null 2>>"$crt_diag"; then
-      jq -r '.[]? | .dns_names[]? // empty' "$cs_json" 2>>"$crt_diag" \
+    : > "$cs_rows"
+    while (( cs_page_count < cs_page_limit )) && [[ "$cs_rc" -eq 0 ]]; do
+      local -a cs_args=(curl -fsSL --connect-timeout 15 --max-time 60 --retry 2 --retry-delay 2 --get)
+      cs_args+=("${cs_auth_args[@]}")
+      cs_args+=(--data-urlencode "domain=${target}" --data-urlencode "include_subdomains=true" \
+        --data-urlencode "match_wildcards=true" --data-urlencode "expand=dns_names")
+      [[ -n "$cs_after" ]] && cs_args+=(--data-urlencode "after=${cs_after}")
+      cs_args+=("https://api.certspotter.com/v1/issuances" -o "$cs_json")
+      local cs_page_rc=0
+      : > "$cs_json"
+      _kartoos_run_controlled "${cs_args[@]}" 2>>"$crt_diag" || cs_page_rc=$?
+      if [[ "$cs_page_rc" -ne 0 ]]; then
+        cs_rc="$cs_page_rc"
+        break
+      fi
+      if ! jq -e 'type == "array"' "$cs_json" >/dev/null 2>>"$crt_diag"; then
+        cs_rc=65
+        break
+      fi
+      cs_json_ok=1
+      local cs_record_count=0
+      cs_record_count="$(jq 'length' "$cs_json" 2>>"$crt_diag" || echo 0)"
+      (( cs_record_count > 0 )) || break
+      jq -c '.[]?' "$cs_json" >> "$cs_rows" 2>>"$crt_diag" || true
+      cs_after="$(jq -r '.[-1].id // empty' "$cs_json" 2>>"$crt_diag" || true)"
+      cs_page_count=$((cs_page_count + 1))
+      [[ -n "${CERTSPOTTER_API_KEY:-}" && -n "$cs_after" ]] || break
+    done
+
+    if kartoos_tool_was_interrupted "$cs_rc"; then
+      kartoos_ui_tool_skip "crt.sh" "Ctrl+C"
+    elif [[ "$cs_json_ok" -eq 1 ]]; then
+      jq -r '.dns_names[]? // empty' "$cs_rows" 2>>"$crt_diag" \
         | _normalize_subs \
         | sort -u > "$cs_out" || true
       cp -f "$cs_out" "$crt_out"
       _merge_subs_file "$crt_out" "certspotter-fallback"
-      kartoos_log "crt.sh" "crt.sh unavailable; Cert Spotter fallback returned ${_last_merge_summary}"
-      kartoos_ui_tool_done "crt.sh" "fallback: $_last_merge_summary"
-    elif kartoos_tool_was_interrupted "$cs_rc"; then
-      kartoos_ui_tool_skip "crt.sh" "Ctrl+C"
+      if [[ "$cs_rc" -ne 0 ]]; then
+        kartoos_log "crt.sh" "Cert Spotter pagination stopped at page ${cs_page_count} (exit ${cs_rc}); kept partial results"
+        kartoos_ui_tool_done "crt.sh" "partial fallback: $_last_merge_summary"
+      elif [[ -n "${CERTSPOTTER_API_KEY:-}" && "$cs_page_count" -ge "$cs_page_limit" ]]; then
+        kartoos_log "crt.sh" "Cert Spotter page cap reached (${cs_page_limit}); returned ${_last_merge_summary}"
+        kartoos_ui_tool_done "crt.sh" "fallback capped: $_last_merge_summary"
+      else
+        kartoos_log "crt.sh" "Cert Spotter fallback returned ${_last_merge_summary} across ${cs_page_count} page(s)"
+        kartoos_ui_tool_done "crt.sh" "fallback: $_last_merge_summary"
+      fi
     elif [[ "$crt_rc" -eq 28 || "$cs_rc" -eq 28 ]]; then
       tool_failures=$((tool_failures + 1))
       kartoos_log "crt.sh" "crt.sh and Cert Spotter fallback timed out; see ${crt_diag}"
