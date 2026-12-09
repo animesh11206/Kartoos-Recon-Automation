@@ -270,7 +270,8 @@ _run_passive_subdomains() {
   local amass_out="${sub_logs}/amass.txt"
   local amass_console="${sub_logs}/amass_console.log"
   local am_rc=0
-  local amass_hard_timeout=$(( amass_timeout_mins * 60 + 60 ))
+  # Amass can keep draining graph/database work after its own timeout fires.
+  local amass_hard_timeout=$(( amass_timeout_mins * 60 + 300 ))
   mkdir -p "$amass_dir"
   : > "$amass_raw"
   : > "$amass_console"
@@ -281,7 +282,11 @@ _run_passive_subdomains() {
     -passive -max-dns-queries "$amass_dns_queries" \
     -timeout "$amass_timeout_mins" -nocolor -dir "$amass_dir" -o "$amass_raw" >"$amass_console" 2>&1 || am_rc=$?
   if [[ -s "$amass_raw" ]]; then
-    _normalize_subs < "$amass_raw" | sort -u > "$amass_out"
+    {
+      cat "$amass_raw"
+      grep -oE '[[:alnum:]_-]+(\.[[:alnum:]_-]+)+ \(FQDN\)' "$amass_raw" \
+        | sed -E 's/ \(FQDN\)$//' || true
+    } | _normalize_subs | sort -u > "$amass_out"
   else
     : > "$amass_out"
   fi

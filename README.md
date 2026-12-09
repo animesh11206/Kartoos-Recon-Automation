@@ -188,7 +188,7 @@ kartoos -h | --help
 
 | Capability | `--quick` | `standard` *(default)* | `--deep` |
 |---|---|---|---|
-| Subdomain Passive Timeout / Amass | 10m tools / 15m `amass` | 20m tools / 30m `amass` | 30m tools / 60m `amass` |
+| Subdomain Passive Timeout / Amass | 10m tools / 15m `amass` (20m hard cap) | 20m tools / 30m `amass` (35m hard cap) | 30m tools / 60m `amass` (65m hard cap) |
 | `crt.sh` Request Timeout | 600s per attempt (up to 3 attempts) | 600s per attempt (up to 3 attempts) | 600s per attempt (up to 3 attempts) |
 | `shuffledns` Bruteforce (`2,171,687` words) | Off | Off | **On** (`1,800s` cap) |
 | `alterx` Permutations Cap | `25,000` (from top 100 subs; `300s`) | `150,000` (`600s`) | Unlimited (`900s`, then `1,800s` `dnsx` cap) |
@@ -204,7 +204,7 @@ kartoos -h | --help
 | `nikto` & `subzy` | Skipped | Enabled (`5` Nikto hosts) | Enabled (`15` Nikto hosts) |
 | `interactsh-client` (OAST) | Skipped | Skipped | **Enabled** |
 
-With `--low-bandwidth`, passive tools get up to `45m`, Amass `75m`, crt.sh `900s` per attempt, shuffledns `60m`, AlterX `20m`, and DNSx/HTTPX checks `45m` each. These longer caps allow for the lower request rates used by that option.
+With `--low-bandwidth`, passive tools get up to `45m`, Amass `75m` (`80m` hard cap), crt.sh `900s` per attempt, shuffledns `60m`, AlterX `20m`, and DNSx/HTTPX checks `45m` each. Amass gets a five-minute shutdown grace after its own timeout. These longer caps allow for the lower request rates used by that option.
 
 ### Examples
 
