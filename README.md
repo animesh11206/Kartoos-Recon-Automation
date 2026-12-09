@@ -357,8 +357,3 @@ Every run creates `<output_dir>/<target>/<YYYY-MM-DD_HH-MM-SS>/` with consolidat
 | `wordlists/` | Wordlists and DNS resolvers used by discovery and content checks |
 | `Dockerfile` | Builds the container image and installs the toolchain |
 
-## Known limitations
-
-- Tool versions are currently installed from moving tags such as `@latest` and `@master`; rebuilding later can produce a different toolchain. Pin versions for repeatable builds.
-- External services, rate limits, network conditions, and optional API keys affect coverage. A successful pipeline run is not proof that a target is secure or that every issue was found.
-- The pipeline records tool and stage errors and continues where possible, so review `run.log` and each stage's `logs/` directory when interpreting incomplete results.
