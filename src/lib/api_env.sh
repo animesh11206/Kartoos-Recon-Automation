@@ -332,6 +332,81 @@ kartoos_api_status() {
   printf '%s\n' "$label"
 }
 
+KARTOOS_PAUSE_TTY_STATE=""
+
+_kartoos_restore_pause_tty() {
+  if [[ -n "${KARTOOS_PAUSE_TTY_STATE:-}" && -r /dev/tty ]]; then
+    stty "${KARTOOS_PAUSE_TTY_STATE}" </dev/tty 2>/dev/null || true
+  fi
+  KARTOOS_PAUSE_TTY_STATE=""
+}
+
+_kartoos_run_controlled() {
+  local tty_state="" child_pid="" key="" rc=0 paused=0
+
+  if [[ ! -r /dev/tty ]] || ! command -v stty >/dev/null 2>&1; then
+    "$@"
+    return $?
+  fi
+
+  tty_state="$(stty -g </dev/tty 2>/dev/null)" || {
+    "$@"
+    return $?
+  }
+  KARTOOS_PAUSE_TTY_STATE="$tty_state"
+  stty -echo -icanon min 0 time 1 </dev/tty 2>/dev/null || {
+    KARTOOS_PAUSE_TTY_STATE=""
+    "$@"
+    return $?
+  }
+
+  while :; do
+    "$@" &
+    child_pid=$!
+    while kill -0 "$child_pid" 2>/dev/null; do
+      key=""
+      IFS= read -r -s -n 1 -t 0.1 key </dev/tty || true
+      if [[ "$key" == $'\x10' ]]; then
+        paused=1
+        kill -TERM "$child_pid" 2>/dev/null || true
+        if wait "$child_pid"; then rc=0; else rc=$?; fi
+        printf '\r\033[K%s%s[~] Scan paused. Press Ctrl+P to resume this command.%s\n' \
+          "$KARTOOS_CLR_BOLD" "$KARTOOS_CLR_YELLOW" "$KARTOOS_CLR_RESET" >/dev/tty
+        _kartoos_append_log "[~] Scan paused at command: $*"
+        while :; do
+          if [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]]; then
+            _kartoos_restore_pause_tty
+            return 130
+          fi
+          key=""
+          IFS= read -r -s -n 1 -t 0.1 key </dev/tty || true
+          if [[ "$key" == $'\x10' ]]; then
+            printf '%s%s[~] Resuming the interrupted command...%s\n' \
+              "$KARTOOS_CLR_BOLD" "$KARTOOS_CLR_YELLOW" "$KARTOOS_CLR_RESET" >/dev/tty
+            _kartoos_append_log "[~] Resuming interrupted command: $*"
+            break
+          fi
+        done
+        break
+      fi
+      if [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]]; then
+        kill -TERM "$child_pid" 2>/dev/null || true
+        wait "$child_pid" 2>/dev/null || true
+        _kartoos_restore_pause_tty
+        return 130
+      fi
+    done
+
+    if (( paused )); then
+      paused=0
+      continue
+    fi
+    if wait "$child_pid"; then rc=0; else rc=$?; fi
+    _kartoos_restore_pause_tty
+    return "$rc"
+  done
+}
+
 kartoos_run_tool() {
   if [[ $# -lt 1 ]]; then
     printf 'Error: kartoos_run_tool requires a tool name.\n' >&2
@@ -351,9 +426,9 @@ kartoos_run_tool() {
   case "$tool" in
     subfinder)
       if [[ -n "${KARTOOS_SUBFINDER_CONFIG:-}" && -f "${KARTOOS_SUBFINDER_CONFIG}" ]] && ! _kartoos_has_cli_flag "-pc,-provider-config" "$@"; then
-        "${prefix[@]}" subfinder -pc "$KARTOOS_SUBFINDER_CONFIG" "$@"
+        _kartoos_run_controlled "${prefix[@]}" subfinder -pc "$KARTOOS_SUBFINDER_CONFIG" "$@"
       else
-        "${prefix[@]}" subfinder "$@"
+        _kartoos_run_controlled "${prefix[@]}" subfinder "$@"
       fi
       ;;
     amass)
@@ -363,63 +438,63 @@ kartoos_run_tool() {
           enum|intel|track)
             shift
             if [[ -n "${KARTOOS_AMASS_CONFIG:-}" && -f "${KARTOOS_AMASS_CONFIG}" ]] && ! _kartoos_has_cli_flag "-config" "$@"; then
-              "${prefix[@]}" amass "$subcmd" -config "$KARTOOS_AMASS_CONFIG" "$@"
+              _kartoos_run_controlled "${prefix[@]}" amass "$subcmd" -config "$KARTOOS_AMASS_CONFIG" "$@"
             else
-              "${prefix[@]}" amass "$subcmd" "$@"
+              _kartoos_run_controlled "${prefix[@]}" amass "$subcmd" "$@"
             fi
             ;;
           *)
-            "${prefix[@]}" amass "$@"
+            _kartoos_run_controlled "${prefix[@]}" amass "$@"
             ;;
         esac
       else
-        "${prefix[@]}" amass
+        _kartoos_run_controlled "${prefix[@]}" amass
       fi
       ;;
     gau)
       if [[ -n "${KARTOOS_GAU_CONFIG:-}" && -f "${KARTOOS_GAU_CONFIG}" ]] && ! _kartoos_has_cli_flag "--config" "$@"; then
-        "${prefix[@]}" gau --config "$KARTOOS_GAU_CONFIG" "$@"
+        _kartoos_run_controlled "${prefix[@]}" gau --config "$KARTOOS_GAU_CONFIG" "$@"
       else
-        "${prefix[@]}" gau "$@"
+        _kartoos_run_controlled "${prefix[@]}" gau "$@"
       fi
       ;;
     github-subdomains)
       if [[ -n "${KARTOOS_GITHUB_TOKENS_FILE:-}" && -f "${KARTOOS_GITHUB_TOKENS_FILE}" ]] && ! _kartoos_has_cli_flag "-t" "$@"; then
-        "${prefix[@]}" github-subdomains -t "$KARTOOS_GITHUB_TOKENS_FILE" "$@"
+        _kartoos_run_controlled "${prefix[@]}" github-subdomains -t "$KARTOOS_GITHUB_TOKENS_FILE" "$@"
       else
-        "${prefix[@]}" github-subdomains "$@"
+        _kartoos_run_controlled "${prefix[@]}" github-subdomains "$@"
       fi
       ;;
     nuclei)
       if [[ -n "${KARTOOS_NUCLEI_CONFIG:-}" && -f "${KARTOOS_NUCLEI_CONFIG}" ]] && ! _kartoos_has_cli_flag "-config" "$@"; then
-        "${prefix[@]}" nuclei -config "$KARTOOS_NUCLEI_CONFIG" "$@"
+        _kartoos_run_controlled "${prefix[@]}" nuclei -config "$KARTOOS_NUCLEI_CONFIG" "$@"
       else
-        "${prefix[@]}" nuclei "$@"
+        _kartoos_run_controlled "${prefix[@]}" nuclei "$@"
       fi
       ;;
     interactsh-client)
       if [[ -n "${KARTOOS_INTERACTSH_CONFIG:-}" && -f "${KARTOOS_INTERACTSH_CONFIG}" ]] && ! _kartoos_has_cli_flag "-config" "$@"; then
-        "${prefix[@]}" interactsh-client -config "$KARTOOS_INTERACTSH_CONFIG" "$@"
+        _kartoos_run_controlled "${prefix[@]}" interactsh-client -config "$KARTOOS_INTERACTSH_CONFIG" "$@"
       else
-        "${prefix[@]}" interactsh-client "$@"
+        _kartoos_run_controlled "${prefix[@]}" interactsh-client "$@"
       fi
       ;;
     chaos)
       if [[ -z "${PDCP_API_KEY:-}" && -n "${CHAOS_KEY:-}" ]]; then
-        PDCP_API_KEY="$CHAOS_KEY" "${prefix[@]}" chaos "$@"
+        PDCP_API_KEY="$CHAOS_KEY" _kartoos_run_controlled "${prefix[@]}" chaos "$@"
       else
-        "${prefix[@]}" chaos "$@"
+        _kartoos_run_controlled "${prefix[@]}" chaos "$@"
       fi
       ;;
     trufflehog)
       if [[ -n "${KARTOOS_GITHUB_TOKEN_PRIMARY:-}" && "${KARTOOS_GITHUB_TOKEN_PRIMARY}" != "${GITHUB_TOKEN:-}" ]]; then
-        GITHUB_TOKEN="$KARTOOS_GITHUB_TOKEN_PRIMARY" "${prefix[@]}" trufflehog "$@"
+        GITHUB_TOKEN="$KARTOOS_GITHUB_TOKEN_PRIMARY" _kartoos_run_controlled "${prefix[@]}" trufflehog "$@"
       else
-        "${prefix[@]}" trufflehog "$@"
+        _kartoos_run_controlled "${prefix[@]}" trufflehog "$@"
       fi
       ;;
     *)
-      "${prefix[@]}" "$tool" "$@"
+      _kartoos_run_controlled "${prefix[@]}" "$tool" "$@"
       ;;
   esac
 }

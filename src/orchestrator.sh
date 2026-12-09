@@ -19,6 +19,7 @@ export KARTOOS_CTRL_DIR
 KARTOOS_IN_STAGE=0
 
 _cleanup_orchestrator() {
+  _kartoos_restore_pause_tty
   rm -rf -- "${KARTOOS_CTRL_DIR}"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs

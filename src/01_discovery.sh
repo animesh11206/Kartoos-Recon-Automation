@@ -104,6 +104,7 @@ fi
 
 stage_tmp="$(mktemp -d)"
 _cleanup_01_discovery() {
+  _kartoos_restore_pause_tty
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -235,7 +236,7 @@ _run_passive_subdomains() {
   local crt_json_ok=0
   kartoos_ui_tool_start "crt.sh"
   : > "$crt_diag"
-  curl -fsSL --connect-timeout 15 --max-time "$crt_timeout" --retry 2 --retry-delay 2 \
+  _kartoos_run_controlled curl -fsSL --connect-timeout 15 --max-time "$crt_timeout" --retry 2 --retry-delay 2 \
     "https://crt.sh/?q=%25.${target}&output=json" -o "$crt_json" 2>"$crt_diag" || crt_rc=$?
   if [[ "$crt_rc" -eq 0 ]] && jq -e 'type == "array"' "$crt_json" >/dev/null 2>>"$crt_diag"; then
     crt_json_ok=1
@@ -359,7 +360,7 @@ _run_alterx_permutations() {
   local ax_rc=0
   kartoos_ui_tool_start "alterx+dnsx"
   : > "$alt_cand"
-  timeout --foreground -k 3 "$alterx_timeout" alterx -l "$alt_seed" -en -silent </dev/null > "$alt_cand" 2>/dev/null || ax_rc=$?
+  _kartoos_run_controlled timeout --foreground -k 3 "$alterx_timeout" alterx -l "$alt_seed" -en -silent </dev/null > "$alt_cand" 2>/dev/null || ax_rc=$?
   if kartoos_tool_was_interrupted "$ax_rc"; then
     : > "$alt_out"
     kartoos_ui_tool_skip "alterx+dnsx" "Ctrl+C"
@@ -391,7 +392,7 @@ _run_alterx_permutations() {
   fi
 
   local dx_rc=0
-  timeout --foreground -k 3 "$alterx_dnsx_timeout" dnsx -l "$alt_cand" -silent -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -t "$dnsx_threads" -o "$alt_raw" </dev/null >/dev/null 2>&1 || dx_rc=$?
+  _kartoos_run_controlled timeout --foreground -k 3 "$alterx_dnsx_timeout" dnsx -l "$alt_cand" -silent -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -t "$dnsx_threads" -o "$alt_raw" </dev/null >/dev/null 2>&1 || dx_rc=$?
   if kartoos_tool_was_interrupted "$dx_rc"; then
     : > "$alt_out"
     kartoos_ui_tool_skip "alterx+dnsx" "Ctrl+C"

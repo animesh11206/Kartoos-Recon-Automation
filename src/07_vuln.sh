@@ -72,6 +72,7 @@ total_vuln_count=0
 interactsh_pid=0
 stage_tmp="$(mktemp -d)"
 _cleanup_07_vuln() {
+  _kartoos_restore_pause_tty
   if [[ "${interactsh_pid:-0}" -gt 0 ]]; then
     kill "$interactsh_pid" 2>/dev/null || true
     wait "$interactsh_pid" 2>/dev/null || true
@@ -388,7 +389,7 @@ _run_nuclei() {
 
   local n_rc=0
   kartoos_ui_tool_start "nuclei"
-  timeout --foreground -k 3 "$nuclei_timeout" nuclei "${n_args[@]}" </dev/null >/dev/null 2>&1 || n_rc=$?
+  _kartoos_run_controlled timeout --foreground -k 3 "$nuclei_timeout" nuclei "${n_args[@]}" </dev/null >/dev/null 2>&1 || n_rc=$?
 
   if [[ -s "$nuclei_jsonl" ]]; then
     python3 - "$nuclei_jsonl" "$nuclei_findings" <<'PY'
@@ -485,7 +486,7 @@ _run_nikto() {
     idx=$((idx + 1))
     local part_out="${stage_tmp}/nikto_${idx}.json"
     local nik_rc=0
-    timeout --foreground -k 3 "$nikto_cmd_timeout" nikto -h "$web_url" -Tuning 1234578 -nointeractive -ask no -nocheck \
+    _kartoos_run_controlled timeout --foreground -k 3 "$nikto_cmd_timeout" nikto -h "$web_url" -Tuning 1234578 -nointeractive -ask no -nocheck \
       -timeout "$nikto_req_timeout" -maxtime "$nikto_maxtime" -Format json -output "$part_out" </dev/null >/dev/null 2>&1 || nik_rc=$?
     if kartoos_tool_was_interrupted "$nik_rc"; then
       nik_interrupted=1
@@ -567,7 +568,7 @@ _run_subzy() {
 
   local subzy_rc=0
   kartoos_ui_tool_start "subzy"
-  timeout --foreground -k 3 "$subzy_timeout" subzy run --targets "$subzy_targets" --hide_fails --concurrency "$subzy_conc" --timeout 10 --output "$subzy_json" </dev/null >/dev/null 2>&1 || subzy_rc=$?
+  _kartoos_run_controlled timeout --foreground -k 3 "$subzy_timeout" subzy run --targets "$subzy_targets" --hide_fails --concurrency "$subzy_conc" --timeout 10 --output "$subzy_json" </dev/null >/dev/null 2>&1 || subzy_rc=$?
 
   if [[ -s "$subzy_json" ]]; then
     python3 - "$subzy_json" "$subzy_findings" <<'PY'

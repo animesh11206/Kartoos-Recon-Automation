@@ -136,6 +136,7 @@ gql_issue_count=0
 
 stage_tmp="$(mktemp -d)"
 _cleanup_04_crawling() {
+  _kartoos_restore_pause_tty
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -733,7 +734,7 @@ PY
     local b_file="${b_dir}/${prefix}_${base_name}"
 
     local curl_rc=0
-    curl -fsSLk --max-time 12 --max-filesize 10485760 "$js_url" -o "$tmp_raw" 2>/dev/null || curl_rc=$?
+    _kartoos_run_controlled curl -fsSLk --max-time 12 --max-filesize 10485760 "$js_url" -o "$tmp_raw" 2>/dev/null || curl_rc=$?
     if kartoos_tool_was_interrupted "$curl_rc"; then
       rm -f -- "$tmp_raw" "$b_file"
       js_fetch_interrupted=1
@@ -895,7 +896,7 @@ PY
   local -a xnl_args=(-i "$js_scan_dir" -sf "$scope_domains" -orig -nb -ow -o "$xnl_links" -op "$xnl_params" -owl "$xnl_words" -os "$xnl_secrets")
   local xnl_rc=0
   kartoos_ui_tool_start "xnlinkfinder"
-  timeout --foreground -k 3 "$xnl_timeout" xnlinkfinder "${xnl_args[@]}" </dev/null >/dev/null 2>&1 || xnl_rc=$?
+  _kartoos_run_controlled timeout --foreground -k 3 "$xnl_timeout" xnlinkfinder "${xnl_args[@]}" </dev/null >/dev/null 2>&1 || xnl_rc=$?
   if kartoos_tool_was_interrupted "$xnl_rc"; then
     [[ -s "$js_endpoints_file" ]] && js_ep_count="$(wc -l < "$js_endpoints_file" | tr -d '[:space:]')"
     kartoos_ui_tool_skip "xnlinkfinder" "Ctrl+C"
@@ -1081,7 +1082,7 @@ _run_ffuf_vhosts() {
     scanned=$((scanned + 1))
     local out_part="${stage_tmp}/ffuf_vhost_${scanned}.json"
     local ff_rc=0
-    ffuf -u "${origin_url%/}/" -H "Host: FUZZ.${target}" -w "$vhost_wl" -ac -sf -se -s -noninteractive -json \
+    _kartoos_run_controlled ffuf -u "${origin_url%/}/" -H "Host: FUZZ.${target}" -w "$vhost_wl" -ac -sf -se -s -noninteractive -json \
       -t "$ffuf_threads" -rate "$ffuf_rate" -timeout 10 -maxtime-job "$ffuf_vhost_maxtime" -o "$out_part" </dev/null >/dev/null 2>&1 || ff_rc=$?
     if kartoos_tool_was_interrupted "$ff_rc"; then
       ffuf_interrupted=1
@@ -1215,7 +1216,7 @@ PY
     idx=$((idx + 1))
     local part_out="${stage_tmp}/x8_${idx}.json"
     local x8_rc=0
-    timeout --foreground -k 3 "$x8_per_url_timeout" x8 -u "$target_url" -w "$params_wl" \
+    _kartoos_run_controlled timeout --foreground -k 3 "$x8_per_url_timeout" x8 -u "$target_url" -w "$params_wl" \
       -c "$x8_conc" --timeout 10 --disable-colors --disable-progress-bar --remove-banner --remove-empty \
       -O json -o "$part_out" </dev/null >/dev/null 2>&1 || x8_rc=$?
     if kartoos_tool_was_interrupted "$x8_rc"; then
@@ -1321,7 +1322,7 @@ _run_kiterunner_api() {
   local kr_raw="${stage_tmp}/kr_raw.jsonl"
   local kr_rc=0
   kartoos_ui_tool_start "kr"
-  timeout --foreground -k 3 "$kr_timeout" kr scan "$kr_targets" -w "$kr_kite" --kitebuilder-full-scan \
+  _kartoos_run_controlled timeout --foreground -k 3 "$kr_timeout" kr scan "$kr_targets" -w "$kr_kite" --kitebuilder-full-scan \
     -x "$kr_conn" -j "$kr_hosts" -t 3s --quarantine-threshold 10 -q -v error -o json --progress=false --fail-status-codes 404 \
     </dev/null > "$kr_raw" 2>/dev/null || kr_rc=$?
 
@@ -1484,7 +1485,7 @@ PY
     idx=$((idx + 1))
     local part_out="${stage_tmp}/gql_${idx}.json"
     local gql_rc=0
-    timeout --foreground -k 3 45 graphql-cop -t "$gql_url" -o json </dev/null > "$part_out" 2>/dev/null || gql_rc=$?
+    _kartoos_run_controlled timeout --foreground -k 3 45 graphql-cop -t "$gql_url" -o json </dev/null > "$part_out" 2>/dev/null || gql_rc=$?
     if kartoos_tool_was_interrupted "$gql_rc"; then
       gql_interrupted=1
       if [[ -s "$part_out" ]] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d, list)' "$part_out" >/dev/null 2>&1; then

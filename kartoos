@@ -291,7 +291,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-docker_args=(run --rm)
+docker_args=(run --rm --detach-keys=ctrl-])
 if [[ -t 0 && -t 1 ]]; then
   docker_args+=(-it)
 elif [[ ! -t 0 ]]; then

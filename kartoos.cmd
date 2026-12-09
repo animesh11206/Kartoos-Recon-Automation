@@ -199,5 +199,5 @@ if "%WS_MOUNT:~-1%"=="\" set "WS_MOUNT=%WS_MOUNT%."
 set "DOCKER_TTY=-i"
 powershell -NoProfile -Command "if (-not ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected)) { exit 0 } else { exit 1 }" 2>nul
 if %ERRORLEVEL%==0 set "DOCKER_TTY=-it"
-docker run --rm %DOCKER_TTY% -v "%WS_MOUNT%:/workspace" %OUT_MOUNT% %ENV_ARG% "%IMAGE%"%FORWARD_ARGS%
+docker run --rm --detach-keys=ctrl-] %DOCKER_TTY% -v "%WS_MOUNT%:/workspace" %OUT_MOUNT% %ENV_ARG% "%IMAGE%"%FORWARD_ARGS%
 exit /b %ERRORLEVEL%

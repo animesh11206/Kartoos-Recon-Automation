@@ -36,6 +36,7 @@ service_count=0
 
 stage_tmp="$(mktemp -d)"
 _cleanup_03_probing() {
+  _kartoos_restore_pause_tty
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -229,7 +230,7 @@ _run_port_and_service_scan() {
         ip6_arg=(-6)
       fi
       local per_rc=0
-      nmap -Pn -n --open "${ip6_arg[@]}" "${nmap_mode_args[@]}" -p "$dedup_ports" "$scan_host" -oN - -oG "$gnmap_file" >> "$nmap_raw" 2>/dev/null || per_rc=$?
+      _kartoos_run_controlled nmap -Pn -n --open "${ip6_arg[@]}" "${nmap_mode_args[@]}" -p "$dedup_ports" "$scan_host" -oN - -oG "$gnmap_file" >> "$nmap_raw" 2>/dev/null || per_rc=$?
       if kartoos_tool_was_interrupted "$per_rc"; then
         nmap_rc=130
         [[ -s "$gnmap_file" ]] && gnmap_files+=("$gnmap_file")
@@ -242,7 +243,7 @@ _run_port_and_service_scan() {
     done < "$host_port_groups"
   else
     local gnmap_fallback="${stage_tmp}/nmap_fallback.gnmap"
-    nmap -Pn -n --open --top-ports 100 "${nmap_mode_args[@]}" -iL "$scan_targets" -oN "$nmap_raw" -oG "$gnmap_fallback" >/dev/null 2>&1 || nmap_rc=$?
+    _kartoos_run_controlled nmap -Pn -n --open --top-ports 100 "${nmap_mode_args[@]}" -iL "$scan_targets" -oN "$nmap_raw" -oG "$gnmap_fallback" >/dev/null 2>&1 || nmap_rc=$?
     if [[ -s "$gnmap_fallback" ]]; then
       gnmap_files+=("$gnmap_fallback")
     fi

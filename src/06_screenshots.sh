@@ -47,6 +47,7 @@ shot_count=0
 
 stage_tmp="$(mktemp -d)"
 _cleanup_06_screenshots() {
+  _kartoos_restore_pause_tty
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -216,7 +217,7 @@ PY
 
   kartoos_ui_tool_start "gowitness"
   local gw_rc=0
-  timeout --foreground -k 3 "$gw_cmd_timeout" gowitness scan file -f "$shot_dedup" \
+  _kartoos_run_controlled timeout --foreground -k 3 "$gw_cmd_timeout" gowitness scan file -f "$shot_dedup" \
     --chrome-path "$chrome_bin" \
     -s "$gw_stage_imgs" \
     --screenshot-format png \

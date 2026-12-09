@@ -293,7 +293,7 @@ for ($i = 0; $i -lt $args.Count; $i++) {
     }
 }
 
-$DockerArgs = @("run", "--rm")
+$DockerArgs = @("run", "--rm", "--detach-keys=ctrl-]")
 
 if (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
     $DockerArgs += "-it"
