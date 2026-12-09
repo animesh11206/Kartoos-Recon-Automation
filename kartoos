@@ -1,0 +1,364 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# returns the original directory where the script is installed not where the script is being executed
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# ':-' checks the environment variables for if KARTOOS_IMAGE is set or not if it is, it uses that value and if it is 
+# not set (which most probably is'nt as a user runs the script first time) kartoos:latest value is sent to the variable
+IMAGE="${KARTOOS_IMAGE:-kartoos:latest}"
+
+# Prevent Git Bash / MSYS2 on Windows from rewriting :/workspace and :/output
+export MSYS_NO_PATHCONV=1
+
+_kartoos_domain_mode() {
+  local LC_ALL=C
+  local domain="$1"
+  local printable_ascii_re='^[!-~]+$'
+  local domain_chars_re='^[A-Za-z0-9.-]+$'
+  local xn_re='(^|\.)[Xx][Nn]--'
+
+  if [[ -z "$domain" || "$domain" =~ [[:cntrl:][:space:]] ]]; then
+    return 1
+  fi
+  if [[ "$domain" != *.* || "$domain" == .* || "$domain" == *. || "$domain" == *..* ]]; then
+    return 1
+  fi
+
+  if [[ "$domain" =~ $printable_ascii_re ]]; then
+    if [[ ! "$domain" =~ $domain_chars_re ]]; then
+      return 1
+    fi
+    if [[ "$domain" =~ $xn_re ]]; then
+      KARTOOS_DOMAIN_KIND="idn_ascii"
+    else
+      KARTOOS_DOMAIN_KIND="ascii"
+    fi
+  else
+    KARTOOS_DOMAIN_KIND="idn"
+  fi
+  return 0
+}
+
+_kartoos_is_valid_ascii_domain() {
+  local LC_ALL=C
+  local domain="$1"
+
+  if [[ -z "$domain" || ${#domain} -gt 253 || "$domain" =~ [[:cntrl:][:space:]] ]]; then
+    return 1
+  fi
+  if [[ "$domain" != *.* || "$domain" == .* || "$domain" == *. || "$domain" == *..* ]]; then
+    return 1
+  fi
+
+  local IFS='.'
+  local -a labels=()
+  read -r -a labels <<< "$domain"
+
+  if (( ${#labels[@]} < 2 )); then
+    return 1
+  fi
+
+  local label
+  local label_re='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'
+  local xn_label_re='^[Xx][Nn]--[A-Za-z0-9][A-Za-z0-9-]{1,57}[A-Za-z0-9]$'
+  for label in "${labels[@]}"; do
+    if [[ -z "$label" || ${#label} -gt 63 || ! "$label" =~ $label_re ]]; then
+      return 1
+    fi
+    if [[ "$label" == [Xx][Nn]--* && ! "$label" =~ $xn_label_re ]]; then
+      return 1
+    fi
+  done
+
+  local tld="${labels[$((${#labels[@]} - 1))]}"
+  local tld_alpha_re='^[A-Za-z]{2,63}$'
+  if [[ ! "$tld" =~ $tld_alpha_re && ! "$tld" =~ $xn_label_re ]]; then
+    return 1
+  fi
+
+  return 0
+}
+
+is_valid_domain() {
+  local domain="$1"
+  local KARTOOS_DOMAIN_KIND=""
+
+  _kartoos_domain_mode "$domain" || return 1
+
+  if [[ "$KARTOOS_DOMAIN_KIND" == "ascii" ]]; then
+    _kartoos_is_valid_ascii_domain "$domain"
+    return $?
+  fi
+
+  local py_cmd=""
+  if command -v python3 >/dev/null 2>&1; then
+    py_cmd="python3"
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+    py_cmd="python"
+  fi
+
+  if [[ -n "$py_cmd" ]]; then
+    printf '%s' "$domain" | "$py_cmd" -c '
+import encodings.idna as idna_mod, re, sys, unicodedata
+
+ASCII_LABEL_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+ASCII_TLD_RE = re.compile(r"^[A-Za-z]{2,63}$")
+
+def valid_idn_chars(label):
+    if not label or label[0] == "-" or label[-1] == "-":
+        return False
+    for i, ch in enumerate(label):
+        o = ord(ch)
+        if o < 0x80:
+            if not (("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch == "-"):
+                return False
+            continue
+        cat = unicodedata.category(ch)
+        if i == 0 and cat[0] == "M":
+            return False
+        if cat[0] != "L" and cat not in ("Mn", "Mc", "Nd"):
+            return False
+    return True
+
+try:
+    domain = sys.stdin.buffer.read().decode("utf-8")
+except UnicodeDecodeError:
+    raise SystemExit(1)
+
+if not domain or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in domain):
+    raise SystemExit(1)
+if "." not in domain or domain.startswith(".") or domain.endswith(".") or ".." in domain:
+    raise SystemExit(1)
+
+labels = domain.split(".")
+if len(labels) < 2:
+    raise SystemExit(1)
+
+ascii_labels = []
+decoded_tld = ""
+for idx, label in enumerate(labels):
+    if not label:
+        raise SystemExit(1)
+    if all(ord(c) < 0x80 for c in label):
+        if len(label) > 63 or not ASCII_LABEL_RE.match(label):
+            raise SystemExit(1)
+        lower = label.lower()
+        if lower.startswith("xn--"):
+            if len(lower) <= 4:
+                raise SystemExit(1)
+            try:
+                u = idna_mod.ToUnicode(lower)
+                a = idna_mod.ToASCII(u).decode("ascii").lower()
+            except Exception:
+                raise SystemExit(1)
+            if a != lower or all(ord(c) < 0x80 for c in u) or not valid_idn_chars(u):
+                raise SystemExit(1)
+            if idx == len(labels) - 1:
+                decoded_tld = u
+        ascii_labels.append(lower)
+    else:
+        if label.lower().startswith("xn--") or not valid_idn_chars(label):
+            raise SystemExit(1)
+        try:
+            a = idna_mod.ToASCII(label).decode("ascii").lower()
+            u = idna_mod.ToUnicode(a)
+            a2 = idna_mod.ToASCII(u).decode("ascii").lower()
+        except Exception:
+            raise SystemExit(1)
+        if a != a2 or len(a) > 63 or not ASCII_LABEL_RE.match(a):
+            raise SystemExit(1)
+        if idx == len(labels) - 1:
+            decoded_tld = u
+        ascii_labels.append(a)
+
+if len(".".join(ascii_labels)) > 253:
+    raise SystemExit(1)
+
+tld = ascii_labels[-1]
+if tld.startswith("xn--"):
+    if not decoded_tld or not any(unicodedata.category(c)[0] == "L" for c in decoded_tld):
+        raise SystemExit(1)
+elif not ASCII_TLD_RE.match(tld):
+    raise SystemExit(1)
+'
+    return $?
+  fi
+
+  if [[ "$KARTOOS_DOMAIN_KIND" == "idn_ascii" ]]; then
+    _kartoos_is_valid_ascii_domain "$domain"
+    return $?
+  fi
+
+  return 1
+}
+
+out_dir=""
+has_help=0
+target=""
+mode="standard"
+mode_set=0
+no_vuln=0
+no_portscan=0
+no_screenshots=0
+bad_host_args=0
+forward_args=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      has_help=1
+      forward_args+=("$1")
+      shift
+      ;;
+    -o|--output)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        printf 'Error: %s requires a directory path.\n' "$1" >&2
+        exit 1
+      fi
+      out_dir="$2"
+      shift 2
+      ;;
+    --output=*)
+      out_dir="${1#--output=}"
+      if [[ -z "$out_dir" ]]; then
+        printf 'Error: --output= requires a directory path.\n' >&2
+        exit 1
+      fi
+      shift
+      ;;
+    -o=*)
+      out_dir="${1#-o=}"
+      if [[ -z "$out_dir" ]]; then
+        printf 'Error: -o= requires a directory path.\n' >&2
+        exit 1
+      fi
+      shift
+      ;;
+    --quick)
+      if [[ "$mode_set" -eq 1 && "$mode" != "quick" ]]; then
+        bad_host_args=1
+      fi
+      mode="quick"
+      mode_set=1
+      forward_args+=("$1")
+      shift
+      ;;
+    --deep)
+      if [[ "$mode_set" -eq 1 && "$mode" != "deep" ]]; then
+        bad_host_args=1
+      fi
+      mode="deep"
+      mode_set=1
+      forward_args+=("$1")
+      shift
+      ;;
+    --no-vuln)
+      no_vuln=1
+      forward_args+=("$1")
+      shift
+      ;;
+    --no-portscan)
+      no_portscan=1
+      forward_args+=("$1")
+      shift
+      ;;
+    --no-screenshots)
+      no_screenshots=1
+      forward_args+=("$1")
+      shift
+      ;;
+    -*)
+      bad_host_args=1
+      forward_args+=("$1")
+      shift
+      ;;
+    *)
+      if [[ -z "$target" ]]; then
+        target="$1"
+      else
+        bad_host_args=1
+      fi
+      forward_args+=("$1")
+      shift
+      ;;
+  esac
+done
+
+docker_args=(run --rm)
+if [[ -t 0 && -t 1 ]]; then
+  docker_args+=(-it)
+elif [[ ! -t 0 ]]; then
+  docker_args+=(-i)
+fi
+
+docker_args+=(-v "${PWD}:/workspace")
+
+if [[ "$has_help" -eq 0 ]]; then
+  if [[ -z "$out_dir" ]]; then
+    out_dir="${SCRIPT_DIR}"
+  fi
+
+  if [[ "$out_dir" == "~" ]]; then
+    out_dir="$HOME"
+  elif [[ "$out_dir" == "~/"* ]]; then
+    out_dir="${HOME}/${out_dir#~/}"
+  fi
+
+  if [[ -e "$out_dir" && ! -d "$out_dir" ]]; then
+    printf 'Error: Output path "%s" exists and is not a directory.\n' "$out_dir" >&2
+    exit 1
+  fi
+
+  if ! mkdir -p "$out_dir"; then
+    printf 'Error: Cannot create output directory "%s".\n' "$out_dir" >&2
+    exit 1
+  fi
+
+  abs_out_dir="$(cd "$out_dir" && pwd)"
+  probe_file="${abs_out_dir}/.kartoos_write_test.$$"
+  if ! : > "$probe_file" 2>/dev/null; then
+    printf 'Error: Output directory "%s" is not writable.\n' "$abs_out_dir" >&2
+    exit 1
+  fi
+  rm -f "$probe_file"
+
+  create_script="${SCRIPT_DIR}/output/create_output.sh"
+  if [[ ! -f "$create_script" ]]; then
+    printf 'Error: cant create output struct (missing %s)\n' "$create_script" >&2
+    exit 1
+  fi
+
+  run_timestamp="$(date -u '+%Y-%m-%d_%H-%M-%S')"
+  create_args=("$abs_out_dir")
+  if [[ "$bad_host_args" -eq 0 && -n "$target" ]] && is_valid_domain "$target"; then
+    create_args+=("$target" "--timestamp" "$run_timestamp")
+    if [[ "$mode" == "quick" ]]; then
+      create_args+=("--quick")
+    elif [[ "$mode" == "deep" ]]; then
+      create_args+=("--deep")
+    fi
+    if [[ "$no_vuln" -eq 1 ]]; then
+      create_args+=("--no-vuln")
+    fi
+    if [[ "$no_portscan" -eq 1 ]]; then
+      create_args+=("--no-portscan")
+    fi
+    if [[ "$no_screenshots" -eq 1 ]]; then
+      create_args+=("--no-screenshots")
+    fi
+  fi
+
+  if ! bash "$create_script" "${create_args[@]}"; then
+    printf 'Error: cant create output struct\n' >&2
+    exit 1
+  fi
+
+  docker_args+=(-v "${abs_out_dir}:/output" -e "KARTOOS_HOST_OUT=${abs_out_dir}" -e "KARTOOS_RUN_TIMESTAMP=${run_timestamp}")
+fi
+
+if [[ -f "${SCRIPT_DIR}/api.env" ]]; then
+  docker_args+=(--env-file "${SCRIPT_DIR}/api.env")
+fi
+
+exec docker "${docker_args[@]}" "$IMAGE" ${forward_args[@]+"${forward_args[@]}"}

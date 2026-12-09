@@ -1,0 +1,425 @@
+#!/usr/bin/env bash
+
+KARTOOS_API_ENV_VARS=(
+  PDCP_API_KEY
+  CHAOS_KEY
+  GITHUB_TOKEN
+  VIRUSTOTAL_API_KEY
+  FB_APP_ID
+  FB_APP_SECRET
+  SHODAN_API_KEY
+  SECURITYTRAILS_API_KEY
+  BINARYEDGE_API_KEY
+  CENSYS_API_ID
+  CENSYS_API_SECRET
+  FOFA_EMAIL
+  FOFA_API_KEY
+  PASSIVETOTAL_USERNAME
+  PASSIVETOTAL_API_KEY
+  ZOOMEYE_API_KEY
+  ZOOMEYE_HOST
+  ZOOMEYE_USERNAME
+  ZOOMEYE_PASSWORD
+  BEVIGIL_API_KEY
+  BUFFEROVER_API_KEY
+  BUILTWITH_API_KEY
+  CERTSPOTTER_API_KEY
+  DNSDB_API_KEY
+  FULLHUNT_API_KEY
+  HUNTER_API_KEY
+  INTELX_API_KEY
+  LEAKIX_API_KEY
+  NETLAS_API_KEY
+  QUAKE_API_KEY
+  ROBTEX_API_KEY
+  THREATBOOK_API_KEY
+  WHOISXML_API_KEY
+  URLSCAN_API_KEY
+  SPYSE_API_TOKEN
+  C99_API_KEY
+  CHINAZ_API_KEY
+  DNSREPO_API_KEY
+  PROFUNDIS_API_KEY
+  REDHUNTLABS_API_KEY
+  INTERACTSH_TOKEN
+  INTERACTSH_SERVER
+)
+
+KARTOOS_LEGACY_API_ENV_VARS=(
+  VT_API_KEY
+  GAU_URLSCAN_API_KEY
+  FOFA_KEY
+  NUCLEI_INTERACTSH_TOKEN
+  NUCLEI_INTERACTSH_SERVER
+)
+
+_kartoos_clean_env_value() {
+  local val="$1"
+  val="${val#"${val%%[![:space:]]*}"}"
+  val="${val%"${val##*[![:space:]]}"}"
+  if [[ ${#val} -ge 2 ]]; then
+    local last_char="${val:${#val}-1:1}"
+    if [[ ( "${val:0:1}" == '"' && "$last_char" == '"' ) || ( "${val:0:1}" == "'" && "$last_char" == "'" ) ]]; then
+      val="${val:1:${#val}-2}"
+      val="${val#"${val%%[![:space:]]*}"}"
+      val="${val%"${val##*[![:space:]]}"}"
+    fi
+  fi
+  printf '%s' "$val"
+}
+
+cleanup_kartoos_api_configs() {
+  local cur_pid="${BASHPID:-$$}"
+  if [[ -n "${KARTOOS_API_TMP_DIR:-}" && "${KARTOOS_API_TMP_OWNER_PID:-}" == "$cur_pid" && -d "${KARTOOS_API_TMP_DIR}" ]]; then
+    rm -rf -- "${KARTOOS_API_TMP_DIR}"
+  fi
+  if declare -F kartoos_cleanup_ctrl >/dev/null 2>&1; then
+    kartoos_cleanup_ctrl
+  fi
+}
+
+_kartoos_register_exit_cleanup() {
+  local cur_pid="${BASHPID:-$$}"
+  if [[ "${_KARTOOS_EXIT_TRAP_PID:-}" == "$cur_pid" ]]; then
+    return 0
+  fi
+
+  if (( ${BASH_SUBSHELL:-0} > 0 )); then
+    # Subshells inherit the printed parent EXIT trap in `trap -p` even though
+    # Bash clears inherited traps on subshell entry; register directly here.
+    trap cleanup_kartoos_api_configs EXIT
+    _KARTOOS_EXIT_TRAP_PID="$cur_pid"
+    return 0
+  fi
+
+  local existing_cmd=""
+  existing_cmd="$(trap -p EXIT)"
+  if [[ -z "$existing_cmd" ]]; then
+    trap cleanup_kartoos_api_configs EXIT
+  elif [[ "$existing_cmd" == "trap -- '"*"' EXIT" ]]; then
+    local body="${existing_cmd#trap -- \'}"
+    body="${body%\' EXIT}"
+    if [[ "$body" != *"cleanup_kartoos_api_configs"* ]]; then
+      eval "trap -- '${body}; cleanup_kartoos_api_configs' EXIT"
+    fi
+  else
+    trap cleanup_kartoos_api_configs EXIT
+  fi
+
+  _KARTOOS_EXIT_TRAP_PID="$cur_pid"
+}
+
+_kartoos_has_cli_flag() {
+  local flags_csv="$1"
+  shift
+  local arg flag
+  local IFS=','
+  local -a targets=()
+  read -r -a targets <<< "$flags_csv"
+
+  for arg in "$@"; do
+    for flag in "${targets[@]}"; do
+      if [[ "$arg" == "$flag" || "$arg" == "${flag}="* ]]; then
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+init_kartoos_api_configs() {
+  if [[ "${KARTOOS_API_CONFIGS_READY:-0}" -eq 1 && -d "${KARTOOS_API_TMP_DIR:-}" ]]; then
+    return 0
+  fi
+
+  local lib_dir
+  lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+  local -a active_vars=()
+  local var_name raw_val cleaned_val
+  for var_name in "${KARTOOS_API_ENV_VARS[@]}" "${KARTOOS_LEGACY_API_ENV_VARS[@]}"; do
+    raw_val="${!var_name:-}"
+    cleaned_val="$(_kartoos_clean_env_value "$raw_val")"
+    if [[ -z "$cleaned_val" ]]; then
+      unset "$var_name" || true
+    else
+      export "${var_name}=${cleaned_val}"
+      active_vars+=("$var_name")
+    fi
+  done
+
+  # Cross-tool env bridges for tools that read API variables directly
+  if [[ -z "${CHAOS_KEY:-}" && -n "${PDCP_API_KEY:-}" ]]; then
+    export CHAOS_KEY="$PDCP_API_KEY"
+  fi
+  if [[ -z "${VT_API_KEY:-}" && -n "${VIRUSTOTAL_API_KEY:-}" ]]; then
+    local first_vt="${VIRUSTOTAL_API_KEY%%,*}"
+    first_vt="$(_kartoos_clean_env_value "$first_vt")"
+    if [[ -n "$first_vt" ]]; then
+      export VT_API_KEY="$first_vt"
+    fi
+  elif [[ -z "${VIRUSTOTAL_API_KEY:-}" && -n "${VT_API_KEY:-}" ]]; then
+    export VIRUSTOTAL_API_KEY="$VT_API_KEY"
+  fi
+  if [[ -z "${URLSCAN_API_KEY:-}" && -n "${GAU_URLSCAN_API_KEY:-}" ]]; then
+    export URLSCAN_API_KEY="$GAU_URLSCAN_API_KEY"
+  fi
+  if [[ -z "${FOFA_KEY:-}" && -n "${FOFA_API_KEY:-}" ]]; then
+    local first_fofa="${FOFA_API_KEY%%,*}"
+    first_fofa="$(_kartoos_clean_env_value "$first_fofa")"
+    if [[ -n "$first_fofa" ]]; then
+      export FOFA_KEY="$first_fofa"
+    fi
+  elif [[ -z "${FOFA_API_KEY:-}" && -n "${FOFA_KEY:-}" ]]; then
+    export FOFA_API_KEY="$FOFA_KEY"
+  fi
+  if [[ -z "${NUCLEI_INTERACTSH_TOKEN:-}" && -n "${INTERACTSH_TOKEN:-}" ]]; then
+    export NUCLEI_INTERACTSH_TOKEN="$INTERACTSH_TOKEN"
+  fi
+  if [[ -z "${NUCLEI_INTERACTSH_SERVER:-}" && -n "${INTERACTSH_SERVER:-}" ]]; then
+    export NUCLEI_INTERACTSH_SERVER="$INTERACTSH_SERVER"
+  fi
+  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    local first_gh="${GITHUB_TOKEN%%,*}"
+    first_gh="$(_kartoos_clean_env_value "$first_gh")"
+    if [[ -n "$first_gh" ]]; then
+      export KARTOOS_GITHUB_TOKEN_PRIMARY="$first_gh"
+    fi
+  else
+    unset KARTOOS_GITHUB_TOKEN_PRIMARY || true
+  fi
+
+  local tmp_root="${TMPDIR:-/tmp}"
+  local tmp_dir
+  tmp_dir="$(mktemp -d "${tmp_root%/}/kartoos-api.XXXXXX")" || return 1
+  chmod 700 "$tmp_dir" 2>/dev/null || true
+
+  export KARTOOS_API_TMP_DIR="$tmp_dir"
+  export KARTOOS_API_TMP_OWNER_PID="${BASHPID:-$$}"
+  _kartoos_register_exit_cleanup
+
+  local render_summary="not-rendered"
+  if command -v python3 >/dev/null 2>&1 && [[ -f "${lib_dir}/render_api_configs.py" ]]; then
+    render_summary="$(python3 "${lib_dir}/render_api_configs.py" --out-dir "$tmp_dir")" || return 1
+  fi
+
+  if [[ -f "${tmp_dir}/subfinder-provider-config.yaml" ]]; then
+    export KARTOOS_SUBFINDER_CONFIG="${tmp_dir}/subfinder-provider-config.yaml"
+    export SUBFINDER_PROVIDER_CONFIG="${tmp_dir}/subfinder-provider-config.yaml"
+  fi
+  if [[ -f "${tmp_dir}/amass-config.yaml" ]]; then
+    export KARTOOS_AMASS_CONFIG="${tmp_dir}/amass-config.yaml"
+    export KARTOOS_AMASS_DATASOURCES="${tmp_dir}/amass-datasources.yaml"
+  fi
+  if [[ -f "${tmp_dir}/gau.toml" ]]; then
+    export KARTOOS_GAU_CONFIG="${tmp_dir}/gau.toml"
+  fi
+  if [[ -f "${tmp_dir}/github.tokens" ]]; then
+    export KARTOOS_GITHUB_TOKENS_FILE="${tmp_dir}/github.tokens"
+  else
+    unset KARTOOS_GITHUB_TOKENS_FILE || true
+  fi
+  if [[ -f "${tmp_dir}/nuclei-config.yaml" ]]; then
+    export KARTOOS_NUCLEI_CONFIG="${tmp_dir}/nuclei-config.yaml"
+  else
+    unset KARTOOS_NUCLEI_CONFIG || true
+  fi
+  if [[ -f "${tmp_dir}/interactsh-config.yaml" ]]; then
+    export KARTOOS_INTERACTSH_CONFIG="${tmp_dir}/interactsh-config.yaml"
+  else
+    unset KARTOOS_INTERACTSH_CONFIG || true
+  fi
+
+  export KARTOOS_API_CONFIGS_READY=1
+
+  if declare -F kartoos_log >/dev/null 2>&1; then
+    local tool_modes
+    tool_modes="$(kartoos_api_status)"
+    if (( ${#active_vars[@]} == 0 )); then
+      kartoos_log "api-env" "No API keys configured in api.env (running unauthenticated sources only; temp configs: ${tmp_dir})"
+    else
+      local joined_vars
+      joined_vars="$(IFS=','; printf '%s' "${active_vars[*]}")"
+      joined_vars="${joined_vars//,/, }"
+      kartoos_log "api-env" "Active keys (${#active_vars[@]}): ${joined_vars} | Temp configs (${tmp_dir}): ${render_summary}"
+    fi
+    if [[ -n "$tool_modes" ]]; then
+      kartoos_log "api-env" "Tool wiring: ${tool_modes}"
+    fi
+  fi
+}
+
+kartoos_tool_has_key() {
+  local tool="$1"
+  case "$tool" in
+    chaos)
+      [[ -n "${PDCP_API_KEY:-}" || -n "${CHAOS_KEY:-}" ]]
+      ;;
+    asnmap|httpx|dnsx|katana|naabu)
+      [[ -n "${PDCP_API_KEY:-}" ]]
+      ;;
+    github-subdomains|trufflehog)
+      [[ -n "${GITHUB_TOKEN:-}" ]]
+      ;;
+    assetfinder)
+      [[ -n "${VT_API_KEY:-}" || -n "${SPYSE_API_TOKEN:-}" || ( -n "${FB_APP_ID:-}" && -n "${FB_APP_SECRET:-}" ) ]]
+      ;;
+    gau)
+      [[ -n "${URLSCAN_API_KEY:-}" ]]
+      ;;
+    interactsh-client)
+      [[ -n "${INTERACTSH_SERVER:-}" || -n "${INTERACTSH_TOKEN:-}" ]]
+      ;;
+    nuclei)
+      [[ -n "${PDCP_API_KEY:-}" || -n "${INTERACTSH_SERVER:-}" || -n "${INTERACTSH_TOKEN:-}" || ( -n "${FOFA_EMAIL:-}" && -n "${FOFA_KEY:-}" ) ]]
+      ;;
+    subfinder)
+      local v
+      for v in "${KARTOOS_API_ENV_VARS[@]}" "${KARTOOS_LEGACY_API_ENV_VARS[@]}"; do
+        case "$v" in
+          URLSCAN_API_KEY|GAU_URLSCAN_API_KEY|SPYSE_API_TOKEN|INTERACTSH_TOKEN|INTERACTSH_SERVER|NUCLEI_INTERACTSH_TOKEN|NUCLEI_INTERACTSH_SERVER|ZOOMEYE_HOST)
+            continue
+            ;;
+        esac
+        if [[ -n "${!v:-}" ]]; then
+          return 0
+        fi
+      done
+      return 1
+      ;;
+    amass)
+      local v
+      for v in "${KARTOOS_API_ENV_VARS[@]}" "${KARTOOS_LEGACY_API_ENV_VARS[@]}"; do
+        case "$v" in
+          CHINAZ_API_KEY|PROFUNDIS_API_KEY|REDHUNTLABS_API_KEY|ROBTEX_API_KEY|SPYSE_API_TOKEN|INTERACTSH_TOKEN|INTERACTSH_SERVER|NUCLEI_INTERACTSH_TOKEN|NUCLEI_INTERACTSH_SERVER|ZOOMEYE_HOST)
+            continue
+            ;;
+        esac
+        if [[ -n "${!v:-}" ]]; then
+          return 0
+        fi
+      done
+      return 1
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+kartoos_api_status() {
+  init_kartoos_api_configs || return $?
+
+  local -a configured_tools=()
+  local label
+  if kartoos_tool_has_key subfinder; then configured_tools+=("subfinder:temp-config"); fi
+  if kartoos_tool_has_key amass; then configured_tools+=("amass:temp-config"); fi
+  if kartoos_tool_has_key gau; then configured_tools+=("gau:temp-config"); else configured_tools+=("gau:temp-config(unauthenticated)"); fi
+  if [[ -n "${KARTOOS_GITHUB_TOKENS_FILE:-}" ]]; then configured_tools+=("github-subdomains:temp-tokens"); fi
+  if [[ -n "${KARTOOS_NUCLEI_CONFIG:-}" ]]; then
+    configured_tools+=("nuclei:temp-config+env")
+  elif kartoos_tool_has_key nuclei; then
+    configured_tools+=("nuclei:direct-env")
+  fi
+  if [[ -n "${KARTOOS_INTERACTSH_CONFIG:-}" ]]; then configured_tools+=("interactsh-client:temp-config"); fi
+  if kartoos_tool_has_key chaos; then configured_tools+=("chaos:direct-env"); fi
+  if kartoos_tool_has_key asnmap; then configured_tools+=("asnmap:direct-env"); fi
+  if kartoos_tool_has_key assetfinder; then configured_tools+=("assetfinder:direct-env"); fi
+  if kartoos_tool_has_key trufflehog; then configured_tools+=("trufflehog:direct-env"); fi
+
+  label="$(IFS=','; printf '%s' "${configured_tools[*]}")"
+  label="${label//,/, }"
+  printf '%s\n' "$label"
+}
+
+kartoos_run_tool() {
+  if [[ $# -lt 1 ]]; then
+    printf 'Error: kartoos_run_tool requires a tool name.\n' >&2
+    return 1
+  fi
+
+  init_kartoos_api_configs || return $?
+
+  local tool="$1"
+  shift
+
+  local -a prefix=()
+  if [[ "${KARTOOS_TOOL_TIMEOUT:-0}" =~ ^[0-9]+$ ]] && (( ${KARTOOS_TOOL_TIMEOUT:-0} > 0 )); then
+    prefix=(timeout --foreground -k 3 "$KARTOOS_TOOL_TIMEOUT")
+  fi
+
+  case "$tool" in
+    subfinder)
+      if [[ -n "${KARTOOS_SUBFINDER_CONFIG:-}" && -f "${KARTOOS_SUBFINDER_CONFIG}" ]] && ! _kartoos_has_cli_flag "-pc,-provider-config" "$@"; then
+        "${prefix[@]}" subfinder -pc "$KARTOOS_SUBFINDER_CONFIG" "$@"
+      else
+        "${prefix[@]}" subfinder "$@"
+      fi
+      ;;
+    amass)
+      if [[ $# -ge 1 ]]; then
+        local subcmd="$1"
+        case "$subcmd" in
+          enum|intel|track)
+            shift
+            if [[ -n "${KARTOOS_AMASS_CONFIG:-}" && -f "${KARTOOS_AMASS_CONFIG}" ]] && ! _kartoos_has_cli_flag "-config" "$@"; then
+              "${prefix[@]}" amass "$subcmd" -config "$KARTOOS_AMASS_CONFIG" "$@"
+            else
+              "${prefix[@]}" amass "$subcmd" "$@"
+            fi
+            ;;
+          *)
+            "${prefix[@]}" amass "$@"
+            ;;
+        esac
+      else
+        "${prefix[@]}" amass
+      fi
+      ;;
+    gau)
+      if [[ -n "${KARTOOS_GAU_CONFIG:-}" && -f "${KARTOOS_GAU_CONFIG}" ]] && ! _kartoos_has_cli_flag "--config" "$@"; then
+        "${prefix[@]}" gau --config "$KARTOOS_GAU_CONFIG" "$@"
+      else
+        "${prefix[@]}" gau "$@"
+      fi
+      ;;
+    github-subdomains)
+      if [[ -n "${KARTOOS_GITHUB_TOKENS_FILE:-}" && -f "${KARTOOS_GITHUB_TOKENS_FILE}" ]] && ! _kartoos_has_cli_flag "-t" "$@"; then
+        "${prefix[@]}" github-subdomains -t "$KARTOOS_GITHUB_TOKENS_FILE" "$@"
+      else
+        "${prefix[@]}" github-subdomains "$@"
+      fi
+      ;;
+    nuclei)
+      if [[ -n "${KARTOOS_NUCLEI_CONFIG:-}" && -f "${KARTOOS_NUCLEI_CONFIG}" ]] && ! _kartoos_has_cli_flag "-config" "$@"; then
+        "${prefix[@]}" nuclei -config "$KARTOOS_NUCLEI_CONFIG" "$@"
+      else
+        "${prefix[@]}" nuclei "$@"
+      fi
+      ;;
+    interactsh-client)
+      if [[ -n "${KARTOOS_INTERACTSH_CONFIG:-}" && -f "${KARTOOS_INTERACTSH_CONFIG}" ]] && ! _kartoos_has_cli_flag "-config" "$@"; then
+        "${prefix[@]}" interactsh-client -config "$KARTOOS_INTERACTSH_CONFIG" "$@"
+      else
+        "${prefix[@]}" interactsh-client "$@"
+      fi
+      ;;
+    chaos)
+      if [[ -z "${PDCP_API_KEY:-}" && -n "${CHAOS_KEY:-}" ]]; then
+        PDCP_API_KEY="$CHAOS_KEY" "${prefix[@]}" chaos "$@"
+      else
+        "${prefix[@]}" chaos "$@"
+      fi
+      ;;
+    trufflehog)
+      if [[ -n "${KARTOOS_GITHUB_TOKEN_PRIMARY:-}" && "${KARTOOS_GITHUB_TOKEN_PRIMARY}" != "${GITHUB_TOKEN:-}" ]]; then
+        GITHUB_TOKEN="$KARTOOS_GITHUB_TOKEN_PRIMARY" "${prefix[@]}" trufflehog "$@"
+      else
+        "${prefix[@]}" trufflehog "$@"
+      fi
+      ;;
+    *)
+      "${prefix[@]}" "$tool" "$@"
+      ;;
+  esac
+}

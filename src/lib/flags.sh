@@ -1,0 +1,946 @@
+#!/usr/bin/env bash
+
+FLAGS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=src/lib/api_env.sh
+if [[ -f "${FLAGS_LIB_DIR}/api_env.sh" ]]; then
+  source "${FLAGS_LIB_DIR}/api_env.sh"
+fi
+
+KARTOOS_TARGET=""
+KARTOOS_MODE="standard"
+KARTOOS_NO_VULN=0
+KARTOOS_NO_PORTSCAN=0
+KARTOOS_NO_SCREENSHOTS=0
+KARTOOS_HELP=0
+
+KARTOOS_CLR_RESET=""
+KARTOOS_CLR_BOLD=""
+KARTOOS_CLR_GREEN=""
+KARTOOS_CLR_RED=""
+KARTOOS_CLR_YELLOW=""
+KARTOOS_CLR_CYAN=""
+
+_kartoos_setup_colors() {
+  KARTOOS_CLR_RESET=""
+  KARTOOS_CLR_BOLD=""
+  KARTOOS_CLR_GREEN=""
+  KARTOOS_CLR_RED=""
+  KARTOOS_CLR_YELLOW=""
+  KARTOOS_CLR_CYAN=""
+
+  if [[ -n "${NO_COLOR:-}" ]]; then
+    return 0
+  fi
+  if [[ -t 1 || "${KARTOOS_FORCE_COLOR:-0}" -eq 1 ]]; then
+    KARTOOS_CLR_RESET=$'\033[0m'
+    KARTOOS_CLR_BOLD=$'\033[1m'
+    KARTOOS_CLR_GREEN=$'\033[0;32m'
+    KARTOOS_CLR_RED=$'\033[0;31m'
+    KARTOOS_CLR_YELLOW=$'\033[0;33m'
+    KARTOOS_CLR_CYAN=$'\033[0;36m'
+  fi
+}
+
+_kartoos_setup_colors
+
+_kartoos_now_ms() {
+  if [[ -n "${EPOCHREALTIME:-}" ]]; then
+    local sec="${EPOCHREALTIME%.*}"
+    local frac="${EPOCHREALTIME#*.}000"
+    printf '%s' "$(( 10#$sec * 1000 + 10#${frac:0:3} ))"
+  else
+    printf '%s' "$(( SECONDS * 1000 ))"
+  fi
+}
+
+_kartoos_clock() {
+  local now_clock=""
+  printf -v now_clock '%(%H:%M:%S)T' -1 2>/dev/null || now_clock="$(date '+%H:%M:%S')"
+  printf '%s' "$now_clock"
+}
+
+_kartoos_format_duration() {
+  local start_ms="${1:-0}"
+  local end_ms
+  end_ms="$(_kartoos_now_ms)"
+  local elapsed_ms=$(( end_ms - start_ms ))
+  if (( elapsed_ms < 0 )); then
+    elapsed_ms=0
+  fi
+  if (( elapsed_ms < 60000 )); then
+    printf '%d.%ds' "$(( elapsed_ms / 1000 ))" "$(( (elapsed_ms % 1000) / 100 ))"
+  else
+    local total_secs=$(( elapsed_ms / 1000 ))
+    local mins=$(( total_secs / 60 ))
+    local secs=$(( total_secs % 60 ))
+    if (( mins < 60 )); then
+      printf '%dm%02ds' "$mins" "$secs"
+    else
+      printf '%dh%02dm%02ds' "$(( mins / 60 ))" "$(( mins % 60 ))" "$secs"
+    fi
+  fi
+}
+
+KARTOOS_UI_PIPE_START_MS="$(_kartoos_now_ms)"
+KARTOOS_UI_MOD_START_MS=""
+KARTOOS_UI_TOOL_START_MS=""
+KARTOOS_UI_TOOL_LIVE=0
+KARTOOS_TOOL_INTERRUPTED=0
+KARTOOS_ACTIVE_TOOL=""
+KARTOOS_LAST_SIGINT_MS=0
+KARTOOS_CTRL_OWNER=0
+
+kartoos_cleanup_ctrl() {
+  if [[ "${KARTOOS_CTRL_OWNER:-0}" -eq 1 && -n "${KARTOOS_CTRL_DIR:-}" && -d "${KARTOOS_CTRL_DIR}" ]]; then
+    rm -rf -- "${KARTOOS_CTRL_DIR}"
+  fi
+}
+
+_kartoos_read_sigint_ms() {
+  if [[ -n "${KARTOOS_CTRL_DIR:-}" && -f "${KARTOOS_CTRL_DIR}/last_sigint_ms" ]]; then
+    cat "${KARTOOS_CTRL_DIR}/last_sigint_ms" 2>/dev/null || printf '0'
+  else
+    printf '%s' "${KARTOOS_LAST_SIGINT_MS:-0}"
+  fi
+}
+
+_kartoos_write_sigint_ms() {
+  local ms="$1"
+  KARTOOS_LAST_SIGINT_MS="$ms"
+  if [[ -n "${KARTOOS_CTRL_DIR:-}" && -d "${KARTOOS_CTRL_DIR}" ]]; then
+    printf '%s\n' "$ms" > "${KARTOOS_CTRL_DIR}/last_sigint_ms" 2>/dev/null || true
+  fi
+}
+
+_kartoos_stage_sigint() {
+  local now_ms prev_ms
+  now_ms="$(_kartoos_now_ms)"
+  prev_ms="$(_kartoos_read_sigint_ms)"
+  _kartoos_write_sigint_ms "$now_ms"
+
+  if [[ "$prev_ms" =~ ^[0-9]+$ ]] && (( prev_ms > 0 && (now_ms - prev_ms) <= 2000 )); then
+    if [[ -n "${KARTOOS_CTRL_DIR:-}" && -d "${KARTOOS_CTRL_DIR}" ]]; then
+      : > "${KARTOOS_CTRL_DIR}/abort" 2>/dev/null || true
+    fi
+    if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
+      printf '\r\033[K'
+      KARTOOS_UI_TOOL_LIVE=0
+    fi
+    printf '%s%s[!] Pipeline aborted by user (Ctrl+C)%s\n' "$KARTOOS_CLR_BOLD" "$KARTOOS_CLR_RED" "$KARTOOS_CLR_RESET"
+    _kartoos_append_log "[!] Pipeline aborted by user (Ctrl+C)"
+    exit 130
+  fi
+
+  KARTOOS_TOOL_INTERRUPTED=1
+}
+
+kartoos_tool_was_interrupted() {
+  local rc="${1:-0}"
+  [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 || "$rc" -eq 130 ]]
+}
+
+_kartoos_append_log() {
+  if [[ -n "${KARTOOS_LOG_FILE:-}" && -w "${KARTOOS_LOG_FILE}" ]]; then
+    local clock_now
+    clock_now="$(_kartoos_clock)"
+    printf '[%s] %s\n' "$clock_now" "$1" >> "$KARTOOS_LOG_FILE"
+  fi
+}
+
+kartoos_log() {
+  local component="$1"
+  shift
+  local line
+  line="$(printf '[%s] %s' "$component" "$*")"
+  if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
+    printf '\n'
+    KARTOOS_UI_TOOL_LIVE=0
+  fi
+  printf '%s\n' "$line"
+  _kartoos_append_log "$line"
+}
+
+kartoos_ui_module_start() {
+  local module_name="$1"
+  local detail="${2:-}"
+  if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
+    printf '\n'
+    KARTOOS_UI_TOOL_LIVE=0
+  fi
+  KARTOOS_UI_MOD_START_MS="$(_kartoos_now_ms)"
+  local clock_now
+  clock_now="$(_kartoos_clock)"
+  local title="-- [${clock_now}] ${module_name}"
+  if [[ -n "$detail" ]]; then
+    title="${title} | ${detail}"
+  fi
+  local line="${title} "
+  while (( ${#line} < 64 )); do
+    line="${line}-"
+  done
+  line="${line}--"
+  printf '\n%s%s%s%s\n' "$KARTOOS_CLR_BOLD" "$KARTOOS_CLR_CYAN" "$line" "$KARTOOS_CLR_RESET"
+  _kartoos_append_log "$line"
+}
+
+kartoos_ui_module_done() {
+  local module_name="$1"
+  local detail="${2:-}"
+  if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
+    printf '\n'
+    KARTOOS_UI_TOOL_LIVE=0
+  fi
+  local start_ms="${KARTOOS_UI_MOD_START_MS:-$(_kartoos_now_ms)}"
+  local suffix=""
+  if [[ "$module_name" == "pipeline" ]]; then
+    start_ms="${KARTOOS_UI_PIPE_START_MS:-$start_ms}"
+    suffix=" | $(_kartoos_clock)"
+  fi
+  local elapsed
+  elapsed="$(_kartoos_format_duration "$start_ms")"
+  local text="[+] ${module_name} done"
+  if [[ -n "$detail" ]]; then
+    text="${text} (${detail})"
+  fi
+  text="${text} (${elapsed})${suffix}"
+  printf '%s%s%s%s\n' "$KARTOOS_CLR_BOLD" "$KARTOOS_CLR_GREEN" "$text" "$KARTOOS_CLR_RESET"
+  _kartoos_append_log "$text"
+}
+
+kartoos_ui_module_fail() {
+  local module_name="$1"
+  if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
+    printf '\n'
+    KARTOOS_UI_TOOL_LIVE=0
+  fi
+  local start_ms="${KARTOOS_UI_MOD_START_MS:-$(_kartoos_now_ms)}"
+  local suffix=""
+  if [[ "$module_name" == "pipeline" ]]; then
+    start_ms="${KARTOOS_UI_PIPE_START_MS:-$start_ms}"
+    suffix=" | $(_kartoos_clock)"
+  fi
+  local elapsed
+  elapsed="$(_kartoos_format_duration "$start_ms")"
+  local text="[x] ${module_name} error (${elapsed})${suffix}"
+  printf '%s%s%s%s\n' "$KARTOOS_CLR_BOLD" "$KARTOOS_CLR_RED" "$text" "$KARTOOS_CLR_RESET"
+  _kartoos_append_log "$text"
+}
+
+kartoos_ui_module_skip() {
+  local module_name="$1"
+  if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
+    printf '\n'
+    KARTOOS_UI_TOOL_LIVE=0
+  fi
+  local text="[-] ${module_name} skipped"
+  printf '\n%s%s%s\n' "$KARTOOS_CLR_YELLOW" "$text" "$KARTOOS_CLR_RESET"
+  _kartoos_append_log "$text"
+}
+
+_kartoos_ui_finish_tool_line() {
+  local color="$1"
+  local text="$2"
+  if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
+    printf '\r\033[K%s%s%s\n' "$color" "$text" "$KARTOOS_CLR_RESET"
+    KARTOOS_UI_TOOL_LIVE=0
+  else
+    printf '%s%s%s\n' "$color" "$text" "$KARTOOS_CLR_RESET"
+  fi
+  _kartoos_append_log "$text"
+}
+
+kartoos_ui_tool_start() {
+  local tool="$1"
+  KARTOOS_TOOL_INTERRUPTED=0
+  KARTOOS_ACTIVE_TOOL="$tool"
+  KARTOOS_UI_TOOL_START_MS="$(_kartoos_now_ms)"
+  local clock_now
+  clock_now="$(_kartoos_clock)"
+  local text
+  printf -v text '  [~] %-18s looking... (%s)' "$tool" "$clock_now"
+  if [[ -t 1 ]]; then
+    printf '%s%s%s' "$KARTOOS_CLR_CYAN" "$text" "$KARTOOS_CLR_RESET"
+    KARTOOS_UI_TOOL_LIVE=1
+  else
+    printf '%s%s%s\n' "$KARTOOS_CLR_CYAN" "$text" "$KARTOOS_CLR_RESET"
+    KARTOOS_UI_TOOL_LIVE=0
+  fi
+  _kartoos_append_log "$text"
+}
+
+kartoos_ui_tool_done() {
+  local tool="$1"
+  local detail="${2:-done}"
+  KARTOOS_ACTIVE_TOOL=""
+  KARTOOS_TOOL_INTERRUPTED=0
+  local elapsed=""
+  if [[ -n "${KARTOOS_UI_TOOL_START_MS:-}" ]]; then
+    elapsed="$(_kartoos_format_duration "$KARTOOS_UI_TOOL_START_MS")"
+    KARTOOS_UI_TOOL_START_MS=""
+  fi
+  local msg="$detail"
+  if [[ -n "$elapsed" ]]; then
+    msg="${msg} (${elapsed})"
+  fi
+  local text
+  printf -v text '  [+] %-18s %s' "$tool" "$msg"
+  _kartoos_ui_finish_tool_line "$KARTOOS_CLR_GREEN" "$text"
+}
+
+kartoos_ui_tool_fail() {
+  local tool="$1"
+  KARTOOS_ACTIVE_TOOL=""
+  KARTOOS_TOOL_INTERRUPTED=0
+  local elapsed=""
+  if [[ -n "${KARTOOS_UI_TOOL_START_MS:-}" ]]; then
+    elapsed="$(_kartoos_format_duration "$KARTOOS_UI_TOOL_START_MS")"
+    KARTOOS_UI_TOOL_START_MS=""
+  fi
+  local msg="error"
+  if [[ -n "$elapsed" ]]; then
+    msg="error (${elapsed})"
+  fi
+  local text
+  printf -v text '  [x] %-18s %s' "$tool" "$msg"
+  _kartoos_ui_finish_tool_line "$KARTOOS_CLR_RED" "$text"
+}
+
+kartoos_ui_tool_skip() {
+  local tool="$1"
+  local detail="${2:-}"
+  KARTOOS_ACTIVE_TOOL=""
+  KARTOOS_TOOL_INTERRUPTED=0
+  KARTOOS_UI_TOOL_START_MS=""
+  local msg="skipped"
+  if [[ -n "$detail" ]]; then
+    msg="skipped (${detail})"
+  fi
+  local text
+  printf -v text '  [-] %-18s %s' "$tool" "$msg"
+  _kartoos_ui_finish_tool_line "$KARTOOS_CLR_YELLOW" "$text"
+}
+
+_kartoos_banner_box_line() {
+  local plain="$1"
+  local styled="${2:-$1}"
+  local inner_w=68
+  local vis_len=${#plain}
+  local pad=$(( inner_w - 2 - vis_len ))
+  (( pad < 0 )) && pad=0
+  printf '%s║%s  %s%*s%s║%s\n' \
+    "$KARTOOS_CLR_CYAN" "$KARTOOS_CLR_RESET" \
+    "$styled" "$pad" "" \
+    "$KARTOOS_CLR_CYAN" "$KARTOOS_CLR_RESET"
+}
+
+_kartoos_banner_wrap_kv() {
+  local label="$1"
+  local val="$2"
+  local val_color="${3:-}"
+  local prefix
+  printf -v prefix '%-8s: ' "$label"
+  local cont_prefix="          "
+  local max_chunk=56
+
+  if (( ${#val} <= max_chunk )); then
+    local plain="${prefix}${val}"
+    local styled="${prefix}${val_color}${val}${KARTOOS_CLR_RESET}"
+    _kartoos_banner_box_line "$plain" "$styled"
+    return 0
+  fi
+
+  local first=1
+  local rest="$val"
+  while [[ -n "$rest" ]]; do
+    local chunk="${rest:0:$max_chunk}"
+    rest="${rest:$max_chunk}"
+    if (( first )); then
+      _kartoos_banner_box_line "${prefix}${chunk}" "${prefix}${val_color}${chunk}${KARTOOS_CLR_RESET}"
+      first=0
+    else
+      _kartoos_banner_box_line "${cont_prefix}${chunk}" "${cont_prefix}${val_color}${chunk}${KARTOOS_CLR_RESET}"
+    fi
+  done
+}
+
+print_kartoos_banner() {
+  local target_disp="${KARTOOS_TARGET:-}"
+  local mode_disp="${KARTOOS_MODE:-standard}"
+  local port_disp="enabled"
+  local shot_disp="enabled"
+  local vuln_disp="enabled"
+  local out_disp="${KARTOOS_RUN_DIR:-}"
+  if [[ -n "${KARTOOS_HOST_OUT:-}" && -n "$out_disp" ]]; then
+    out_disp="${out_disp} (host: ${KARTOOS_HOST_OUT})"
+  fi
+
+  [[ "${KARTOOS_NO_PORTSCAN:-0}" -eq 1 ]] && port_disp="skipped"
+  [[ "${KARTOOS_NO_SCREENSHOTS:-0}" -eq 1 ]] && shot_disp="skipped"
+  [[ "${KARTOOS_NO_VULN:-0}" -eq 1 ]] && vuln_disp="skipped"
+
+  printf '%s%s\n' "$KARTOOS_CLR_BOLD" "$KARTOOS_CLR_CYAN"
+  cat <<'EOF'
+╔════════════════════════════════════════════════════════════════════╗
+║   ██╗  ██╗ █████╗ ██████╗ ████████╗ ██████╗  ██████╗ ███████╗      ║
+║   ██║ ██╔╝██╔══██╗██╔══██╗╚══██╔══╝██╔═══██╗██╔═══██╗██╔════╝      ║
+║   █████╔╝ ███████║██████╔╝   ██║   ██║   ██║██║   ██║███████╗      ║
+║   ██╔═██╗ ██╔══██║██╔══██╗   ██║   ██║   ██║██║   ██║╚════██║      ║
+║   ██║  ██╗██║  ██║██║  ██║   ██║   ╚██████╔╝╚██████╔╝███████║      ║
+║   ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝   ╚═╝    ╚═════╝  ╚═════╝ ╚══════╝      ║
+║             Automated 7-Stage Reconnaissance Pipeline              ║
+EOF
+  printf '%s' "$KARTOOS_CLR_RESET"
+  if [[ -n "$target_disp" ]]; then
+    printf '%s╠════════════════════════════════════════════════════════════════════╣%s\n' "$KARTOOS_CLR_CYAN" "$KARTOOS_CLR_RESET"
+    local mode_clr="$KARTOOS_CLR_GREEN"
+    [[ "$mode_disp" == "deep" ]] && mode_clr="$KARTOOS_CLR_RED"
+    [[ "$mode_disp" == "quick" ]] && mode_clr="$KARTOOS_CLR_YELLOW"
+
+    local left_plain right_plain
+    printf -v left_plain 'Target  : %s' "$target_disp"
+    printf -v right_plain 'Mode : %s' "$mode_disp"
+    if (( ${#left_plain} + ${#right_plain} + 4 <= 64 )); then
+      local gap=$(( 64 - ${#left_plain} - ${#right_plain} ))
+      local combined_plain="${left_plain}$(printf '%*s' "$gap" '')${right_plain}"
+      local combined_styled="Target  : ${KARTOOS_CLR_BOLD}${target_disp}${KARTOOS_CLR_RESET}$(printf '%*s' "$gap" '')Mode : ${KARTOOS_CLR_BOLD}${mode_clr}${mode_disp}${KARTOOS_CLR_RESET}"
+      _kartoos_banner_box_line "$combined_plain" "$combined_styled"
+    else
+      _kartoos_banner_wrap_kv "Target" "$target_disp" "$KARTOOS_CLR_BOLD"
+      _kartoos_banner_wrap_kv "Mode" "$mode_disp" "${KARTOOS_CLR_BOLD}${mode_clr}"
+    fi
+
+    local mod_plain="Portscan: ${port_disp} | Screenshots: ${shot_disp} | Vuln: ${vuln_disp}"
+    local port_clr="$KARTOOS_CLR_GREEN" shot_clr="$KARTOOS_CLR_GREEN" vuln_clr="$KARTOOS_CLR_GREEN"
+    [[ "$port_disp" == "skipped" ]] && port_clr="$KARTOOS_CLR_YELLOW"
+    [[ "$shot_disp" == "skipped" ]] && shot_clr="$KARTOOS_CLR_YELLOW"
+    [[ "$vuln_disp" == "skipped" ]] && vuln_clr="$KARTOOS_CLR_YELLOW"
+    local mod_styled="Portscan: ${port_clr}${port_disp}${KARTOOS_CLR_RESET} | Screenshots: ${shot_clr}${shot_disp}${KARTOOS_CLR_RESET} | Vuln: ${vuln_clr}${vuln_disp}${KARTOOS_CLR_RESET}"
+    _kartoos_banner_box_line "$mod_plain" "$mod_styled"
+
+    [[ -n "$out_disp" ]] && _kartoos_banner_wrap_kv "Output" "$out_disp" ""
+  fi
+  printf '%s╚════════════════════════════════════════════════════════════════════╝%s\n' "$KARTOOS_CLR_CYAN" "$KARTOOS_CLR_RESET"
+  printf '%s  Tip: Ctrl+C skips current tool  |  Ctrl+C twice within 2s aborts%s\n' "$KARTOOS_CLR_YELLOW" "$KARTOOS_CLR_RESET"
+}
+
+print_kartoos_help() {
+  cat <<'EOF'
+Usage:
+  kartoos <target> [OPTIONS]
+  kartoos -h | --help
+
+Arguments:
+  <target>             Valid target domain name (e.g., example.com)
+
+Options:
+  -o, --output <dir>   Host output directory (defaults to the Kartoos root directory)
+  --quick              Run fast reconnaissance profile (lightweight discovery & probing)
+  --deep               Run deep reconnaissance profile (exhaustive enumeration & fuzzing)
+  --no-vuln            Skip vulnerability scanning stage (nuclei, nikto, etc.)
+  --no-portscan        Skip IP/port scanning and service discovery (naabu, nmap, etc.)
+  --no-screenshots     Skip headless web screenshots stage (gowitness)
+  -h, --help           Show this help message and exit
+
+Notes:
+  - Running with no mode flag uses the default "standard" profile.
+  - --quick and --deep are mutually exclusive.
+EOF
+}
+
+_kartoos_domain_mode() {
+  local LC_ALL=C
+  local domain="$1"
+  local printable_ascii_re='^[!-~]+$'
+  local domain_chars_re='^[A-Za-z0-9.-]+$'
+  local xn_re='(^|\.)[Xx][Nn]--'
+
+  if [[ -z "$domain" || "$domain" =~ [[:cntrl:][:space:]] ]]; then
+    return 1
+  fi
+  if [[ "$domain" != *.* || "$domain" == .* || "$domain" == *. || "$domain" == *..* ]]; then
+    return 1
+  fi
+
+  if [[ "$domain" =~ $printable_ascii_re ]]; then
+    if [[ ! "$domain" =~ $domain_chars_re ]]; then
+      return 1
+    fi
+    if [[ "$domain" =~ $xn_re ]]; then
+      KARTOOS_DOMAIN_KIND="idn_ascii"
+    else
+      KARTOOS_DOMAIN_KIND="ascii"
+    fi
+  else
+    KARTOOS_DOMAIN_KIND="idn"
+  fi
+  return 0
+}
+
+_kartoos_is_valid_ascii_domain() {
+  local LC_ALL=C
+  local domain="$1"
+
+  # Reject empty strings, overly long domains, whitespace, or malformed dot placement
+  if [[ -z "$domain" || ${#domain} -gt 253 || "$domain" =~ [[:cntrl:][:space:]] ]]; then
+    return 1
+  fi
+  if [[ "$domain" != *.* || "$domain" == .* || "$domain" == *. || "$domain" == *..* ]]; then
+    return 1
+  fi
+
+  local IFS='.'
+  local -a labels=()
+  read -r -a labels <<< "$domain"
+
+  if (( ${#labels[@]} < 2 )); then
+    return 1
+  fi
+
+  local label
+  local label_re='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'
+  local xn_label_re='^[Xx][Nn]--[A-Za-z0-9][A-Za-z0-9-]{1,57}[A-Za-z0-9]$'
+  for label in "${labels[@]}"; do
+    if [[ -z "$label" || ${#label} -gt 63 || ! "$label" =~ $label_re ]]; then
+      return 1
+    fi
+    if [[ "$label" == [Xx][Nn]--* && ! "$label" =~ $xn_label_re ]]; then
+      return 1
+    fi
+  done
+
+  # TLD must be >= 2 letters (e.g. com, io) or punycode (xn--...)
+  local tld="${labels[$((${#labels[@]} - 1))]}"
+  local tld_alpha_re='^[A-Za-z]{2,63}$'
+  if [[ ! "$tld" =~ $tld_alpha_re && ! "$tld" =~ $xn_label_re ]]; then
+    return 1
+  fi
+
+  return 0
+}
+
+_kartoos_find_python() {
+  if command -v python3 >/dev/null 2>&1; then
+    printf 'python3\n'
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+    printf 'python\n'
+  fi
+}
+
+_kartoos_lowercase_domain() {
+  local domain="$1"
+  local KARTOOS_DOMAIN_KIND=""
+  if _kartoos_domain_mode "$domain" && [[ "$KARTOOS_DOMAIN_KIND" != "idn" ]]; then
+    LC_ALL=C printf '%s' "$domain" | LC_ALL=C tr 'A-Z' 'a-z'
+    return 0
+  fi
+
+  local py_cmd
+  py_cmd="$(_kartoos_find_python)"
+  if [[ -n "$py_cmd" ]]; then
+    printf '%s' "$domain" | "$py_cmd" -c 'import sys; sys.stdout.write(sys.stdin.buffer.read().decode("utf-8").lower())'
+  else
+    printf '%s' "$domain" | tr '[:upper:]' '[:lower:]'
+  fi
+}
+
+_kartoos_to_ascii_domain() {
+  local domain="$1"
+  local KARTOOS_DOMAIN_KIND=""
+  if _kartoos_domain_mode "$domain" && [[ "$KARTOOS_DOMAIN_KIND" != "idn" ]]; then
+    LC_ALL=C printf '%s' "$domain" | LC_ALL=C tr 'A-Z' 'a-z'
+    return 0
+  fi
+
+  local py_cmd
+  py_cmd="$(_kartoos_find_python)"
+  if [[ -n "$py_cmd" ]]; then
+    printf '%s' "$domain" | "$py_cmd" -c '
+import encodings.idna as idna_mod, sys
+d = sys.stdin.buffer.read().decode("utf-8")
+sys.stdout.write(".".join(idna_mod.ToASCII(lbl).decode("ascii").lower() for lbl in d.split(".")))
+'
+  else
+    printf '%s' "$domain"
+  fi
+}
+
+is_valid_domain() {
+  local domain="$1"
+  local KARTOOS_DOMAIN_KIND=""
+
+  _kartoos_domain_mode "$domain" || return 1
+
+  if [[ "$KARTOOS_DOMAIN_KIND" == "ascii" ]]; then
+    _kartoos_is_valid_ascii_domain "$domain"
+    return $?
+  fi
+
+  local py_cmd
+  py_cmd="$(_kartoos_find_python)"
+
+  if [[ -n "$py_cmd" ]]; then
+    printf '%s' "$domain" | "$py_cmd" -c '
+import encodings.idna as idna_mod, re, sys, unicodedata
+
+ASCII_LABEL_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+ASCII_TLD_RE = re.compile(r"^[A-Za-z]{2,63}$")
+
+def valid_idn_chars(label):
+    if not label or label[0] == "-" or label[-1] == "-":
+        return False
+    for i, ch in enumerate(label):
+        o = ord(ch)
+        if o < 0x80:
+            if not (("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch == "-"):
+                return False
+            continue
+        cat = unicodedata.category(ch)
+        if i == 0 and cat[0] == "M":
+            return False
+        if cat[0] != "L" and cat not in ("Mn", "Mc", "Nd"):
+            return False
+    return True
+
+try:
+    domain = sys.stdin.buffer.read().decode("utf-8")
+except UnicodeDecodeError:
+    raise SystemExit(1)
+
+if not domain or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in domain):
+    raise SystemExit(1)
+if "." not in domain or domain.startswith(".") or domain.endswith(".") or ".." in domain:
+    raise SystemExit(1)
+
+labels = domain.split(".")
+if len(labels) < 2:
+    raise SystemExit(1)
+
+ascii_labels = []
+decoded_tld = ""
+for idx, label in enumerate(labels):
+    if not label:
+        raise SystemExit(1)
+    if all(ord(c) < 0x80 for c in label):
+        if len(label) > 63 or not ASCII_LABEL_RE.match(label):
+            raise SystemExit(1)
+        lower = label.lower()
+        if lower.startswith("xn--"):
+            if len(lower) <= 4:
+                raise SystemExit(1)
+            try:
+                u = idna_mod.ToUnicode(lower)
+                a = idna_mod.ToASCII(u).decode("ascii").lower()
+            except Exception:
+                raise SystemExit(1)
+            if a != lower or all(ord(c) < 0x80 for c in u) or not valid_idn_chars(u):
+                raise SystemExit(1)
+            if idx == len(labels) - 1:
+                decoded_tld = u
+        ascii_labels.append(lower)
+    else:
+        if label.lower().startswith("xn--") or not valid_idn_chars(label):
+            raise SystemExit(1)
+        try:
+            a = idna_mod.ToASCII(label).decode("ascii").lower()
+            u = idna_mod.ToUnicode(a)
+            a2 = idna_mod.ToASCII(u).decode("ascii").lower()
+        except Exception:
+            raise SystemExit(1)
+        if a != a2 or len(a) > 63 or not ASCII_LABEL_RE.match(a):
+            raise SystemExit(1)
+        if idx == len(labels) - 1:
+            decoded_tld = u
+        ascii_labels.append(a)
+
+if len(".".join(ascii_labels)) > 253:
+    raise SystemExit(1)
+
+tld = ascii_labels[-1]
+if tld.startswith("xn--"):
+    if not decoded_tld or not any(unicodedata.category(c)[0] == "L" for c in decoded_tld):
+        raise SystemExit(1)
+elif not ASCII_TLD_RE.match(tld):
+    raise SystemExit(1)
+'
+    return $?
+  fi
+
+  if [[ "$KARTOOS_DOMAIN_KIND" == "idn_ascii" ]]; then
+    _kartoos_is_valid_ascii_domain "$domain"
+    return $?
+  fi
+
+  return 1
+}
+
+check_target_dns() {
+  local target="$1"
+  local lookup_host="${KARTOOS_TARGET_ASCII:-}"
+  if [[ -z "$lookup_host" ]]; then
+    lookup_host="$(_kartoos_to_ascii_domain "$target")"
+  fi
+  local resolved=""
+
+  if command -v dnsx >/dev/null 2>&1; then
+    resolved="$(printf '%s\n' "$lookup_host" | dnsx -silent -a -aaaa -ns -soa -retry 1 -timeout 3s 2>/dev/null || true)"
+  elif command -v getent >/dev/null 2>&1; then
+    resolved="$(getent hosts "$lookup_host" 2>/dev/null || true)"
+  else
+    return 0
+  fi
+
+  if [[ -z "$resolved" ]]; then
+    if [[ "$lookup_host" != "$target" ]]; then
+      kartoos_log "orchestrator" "Warning: \"${target}\" (${lookup_host}) has no resolving NS/SOA/A/AAAA records (possible typo or offline network). Continuing anyway." >&2
+    else
+      kartoos_log "orchestrator" "Warning: \"${target}\" has no resolving NS/SOA/A/AAAA records (possible typo or offline network). Continuing anyway." >&2
+    fi
+  fi
+}
+
+resolve_output_root() {
+  if [[ -n "${KARTOOS_OUT_ROOT:-}" ]]; then
+    printf '%s\n' "$KARTOOS_OUT_ROOT"
+  elif [[ -d "/output" ]]; then
+    printf '/output\n'
+  else
+    printf '/workspace\n'
+  fi
+}
+
+init_kartoos_output_tree() {
+  local target="$1"
+  local no_vuln="$2"
+  local mode="${3:-${KARTOOS_MODE:-standard}}"
+  local no_portscan="${4:-${KARTOOS_NO_PORTSCAN:-0}}"
+  local no_screenshots="${5:-${KARTOOS_NO_SCREENSHOTS:-0}}"
+  local out_root
+  out_root="$(resolve_output_root)"
+
+  if [[ -e "$out_root" && ! -d "$out_root" ]]; then
+    printf 'Error: Output root "%s" exists inside container and is not a directory.\n' "$out_root" >&2
+    return 1
+  fi
+
+  if ! mkdir -p "$out_root" 2>/dev/null; then
+    printf 'Error: Cannot create output root "%s" inside container. Check mount and Docker file-sharing permissions.\n' "$out_root" >&2
+    return 1
+  fi
+
+  local timestamp="${KARTOOS_RUN_TIMESTAMP:-}"
+  if [[ -z "$timestamp" ]]; then
+    timestamp="$(date -u '+%Y-%m-%d_%H-%M-%S')"
+  elif [[ ! "$timestamp" =~ ^[A-Za-z0-9_.-]+$ || "$timestamp" == *..* ]]; then
+    printf 'Error: Invalid KARTOOS_RUN_TIMESTAMP "%s".\n' "$timestamp" >&2
+    return 1
+  fi
+
+  local run_dir="${out_root}/${target}/${timestamp}"
+  local recon_dir="${run_dir}/recon"
+  local js_dir="${run_dir}/javascript"
+  local shots_dir="${run_dir}/screenshots"
+  local vuln_dir="${run_dir}/vuln-analysis"
+
+  local -a stage_dirs=(
+    "${recon_dir}/01-subdomains"
+    "${recon_dir}/01-subdomains/logs"
+    "${recon_dir}/02-infrastructure"
+    "${recon_dir}/02-infrastructure/logs"
+    "${recon_dir}/03-scans"
+    "${recon_dir}/03-scans/hosts"
+    "${recon_dir}/03-scans/logs"
+    "${recon_dir}/04-urls"
+    "${recon_dir}/04-urls/hosts"
+    "${recon_dir}/04-urls/logs"
+    "${recon_dir}/05-content-discovery"
+    "${recon_dir}/05-content-discovery/hosts"
+    "${recon_dir}/05-content-discovery/logs"
+    "${recon_dir}/06-httpx"
+    "${recon_dir}/06-httpx/hosts"
+    "${recon_dir}/06-httpx/logs"
+    "${js_dir}/beautified"
+    "${js_dir}/hosts"
+    "${js_dir}/logs"
+  )
+  if [[ "$no_screenshots" -eq 0 ]]; then
+    stage_dirs+=("${shots_dir}" "${shots_dir}/hosts" "${shots_dir}/logs")
+  fi
+  if [[ "$no_vuln" -eq 0 ]]; then
+    stage_dirs+=("${vuln_dir}" "${vuln_dir}/hosts" "${vuln_dir}/logs")
+  fi
+
+  if ! mkdir -p "${stage_dirs[@]}" 2>/dev/null; then
+    printf 'Error: Unable to create output tree under "%s". Check host directory permissions and Docker file-sharing settings.\n' "$out_root" >&2
+    return 1
+  fi
+
+  local log_file="${run_dir}/run.log"
+  if ! : >> "$log_file" 2>/dev/null; then
+    printf 'Error: Output directory "%s" is not writable from inside Docker. Check permissions or Docker file-sharing settings.\n' "$run_dir" >&2
+    return 1
+  fi
+
+  export KARTOOS_OUT_ROOT="$out_root"
+  export KARTOOS_RUN_DIR="$run_dir"
+  export KARTOOS_RUN_TIMESTAMP="$timestamp"
+  export KARTOOS_LOG_FILE="$log_file"
+  export KARTOOS_ALL_SUBDOMAINS_FILE="${recon_dir}/01-subdomains/all_subdomains.txt"
+  export KARTOOS_ALIVE_DNS_FILE="${recon_dir}/01-subdomains/alive_subdomains_dns.txt"
+  export KARTOOS_ALIVE_HTTP_FILE="${recon_dir}/01-subdomains/alive_subdomains_http.txt"
+  export KARTOOS_ALIVE_SUBDOMAINS_FILE="${recon_dir}/01-subdomains/alive_subdomains_dns.txt"
+  export KARTOOS_RECON_DIR="$recon_dir"
+  export KARTOOS_SUBDOMAINS_DIR="${recon_dir}/01-subdomains"
+  export KARTOOS_INFRA_DIR="${recon_dir}/02-infrastructure"
+  export KARTOOS_DNS_INFRA_DIR="${recon_dir}/02-infrastructure"
+  export KARTOOS_DNS_DIR="${recon_dir}/02-infrastructure"
+  export KARTOOS_IPS_FILE="${recon_dir}/02-infrastructure/ips.txt"
+  export KARTOOS_SUBDOMAIN_IP_MAP_FILE="${recon_dir}/02-infrastructure/subdomain_ip_map.txt"
+  export KARTOOS_SCANS_DIR="${recon_dir}/03-scans"
+  export KARTOOS_SCREENSHOTS_DIR="$shots_dir"
+  export KARTOOS_URLS_DIR="${recon_dir}/04-urls"
+  export KARTOOS_CONTENT_DIR="${recon_dir}/05-content-discovery"
+  export KARTOOS_HTTPX_DIR="${recon_dir}/06-httpx"
+  export KARTOOS_JS_DIR="$js_dir"
+  export KARTOOS_VULN_DIR="$vuln_dir"
+
+  if declare -F init_kartoos_api_configs >/dev/null 2>&1; then
+    init_kartoos_api_configs || return $?
+  fi
+}
+
+parse_kartoos_flags() {
+  KARTOOS_TARGET=""
+  KARTOOS_MODE="standard"
+  KARTOOS_NO_VULN=0
+  KARTOOS_NO_PORTSCAN=0
+  KARTOOS_NO_SCREENSHOTS=0
+  KARTOOS_HELP=0
+
+  local mode_set=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help)
+        KARTOOS_HELP=1
+        return 0
+        ;;
+      --quick)
+        if [[ "$mode_set" -eq 1 && "$KARTOOS_MODE" != "quick" ]]; then
+          printf 'Error: --quick and --deep cannot be used together.\n' >&2
+          return 1
+        fi
+        KARTOOS_MODE="quick"
+        mode_set=1
+        shift
+        ;;
+      --deep)
+        if [[ "$mode_set" -eq 1 && "$KARTOOS_MODE" != "deep" ]]; then
+          printf 'Error: --quick and --deep cannot be used together.\n' >&2
+          return 1
+        fi
+        KARTOOS_MODE="deep"
+        mode_set=1
+        shift
+        ;;
+      --no-vuln)
+        KARTOOS_NO_VULN=1
+        shift
+        ;;
+      --no-portscan)
+        KARTOOS_NO_PORTSCAN=1
+        shift
+        ;;
+      --no-screenshots)
+        KARTOOS_NO_SCREENSHOTS=1
+        shift
+        ;;
+      -*)
+        printf 'Error: Unknown flag "%s". Run with -h or --help for usage.\n' "$1" >&2
+        return 1
+        ;;
+      *)
+        if [[ -n "$KARTOOS_TARGET" ]]; then
+          printf 'Error: Unexpected extra argument "%s". Only one target domain is allowed.\n' "$1" >&2
+          return 1
+        fi
+        if ! is_valid_domain "$1"; then
+          printf 'Error: Invalid target "%s". Expected a valid domain name like example.com.\n' "$1" >&2
+          return 1
+        fi
+        KARTOOS_TARGET="$(_kartoos_lowercase_domain "$1")"
+        KARTOOS_TARGET_ASCII="$(_kartoos_to_ascii_domain "$1")"
+        export KARTOOS_TARGET KARTOOS_TARGET_ASCII
+        shift
+        ;;
+    esac
+  done
+
+  if [[ -z "$KARTOOS_TARGET" ]]; then
+    printf 'Error: Missing target domain. Usage: kartoos <target> [OPTIONS] (or -h/--help).\n' >&2
+    return 1
+  fi
+
+  export KARTOOS_MODE KARTOOS_NO_VULN KARTOOS_NO_PORTSCAN KARTOOS_NO_SCREENSHOTS
+}
+
+init_kartoos_stage() {
+  local stage_name="$1"
+  local stage_desc="$2"
+  shift 2
+
+  parse_kartoos_flags "$@" || return $?
+
+  if [[ "$KARTOOS_HELP" -eq 1 ]]; then
+    printf 'Usage: %s.sh <target> [--quick | --deep] [--no-vuln] [--no-portscan] [--no-screenshots]\n' "$stage_name"
+    printf '       %s.sh -h | --help\n' "$stage_name"
+    printf 'Stage: %s\n' "$stage_desc"
+    exit 0
+  fi
+
+  if [[ -z "${KARTOOS_RUN_DIR:-}" ]]; then
+    init_kartoos_output_tree "$KARTOOS_TARGET" "$KARTOOS_NO_VULN" "$KARTOOS_MODE" "$KARTOOS_NO_PORTSCAN" "$KARTOOS_NO_SCREENSHOTS" || return $?
+  fi
+
+  if [[ "$stage_name" == "06_screenshots" && "$KARTOOS_NO_SCREENSHOTS" -eq 1 ]]; then
+    KARTOOS_STAGE_DIR=""
+    export KARTOOS_STAGE_DIR
+    kartoos_log "$stage_name" "Starting (${stage_desc}) | target=${KARTOOS_TARGET} | mode=${KARTOOS_MODE} | no_screenshots=${KARTOOS_NO_SCREENSHOTS} | out=skipped (--no-screenshots)"
+    return 0
+  fi
+
+  if [[ "$stage_name" == "07_vuln" && "$KARTOOS_NO_VULN" -eq 1 ]]; then
+    KARTOOS_STAGE_DIR=""
+    export KARTOOS_STAGE_DIR
+    kartoos_log "$stage_name" "Starting (${stage_desc}) | target=${KARTOOS_TARGET} | mode=${KARTOOS_MODE} | no_vuln=${KARTOOS_NO_VULN} | no_portscan=${KARTOOS_NO_PORTSCAN} | out=skipped (--no-vuln)"
+    return 0
+  fi
+
+  case "$stage_name" in
+    01_discovery)      KARTOOS_STAGE_DIR="${KARTOOS_SUBDOMAINS_DIR}" ;;
+    02_infrastructure) KARTOOS_STAGE_DIR="${KARTOOS_INFRA_DIR}" ;;
+    03_probing)        KARTOOS_STAGE_DIR="${KARTOOS_SCANS_DIR}" ;;
+    04_crawling)       KARTOOS_STAGE_DIR="${KARTOOS_URLS_DIR}" ;;
+    05_httpx)          KARTOOS_STAGE_DIR="${KARTOOS_HTTPX_DIR}" ;;
+    06_screenshots)    KARTOOS_STAGE_DIR="${KARTOOS_SCREENSHOTS_DIR}" ;;
+    07_vuln)           KARTOOS_STAGE_DIR="${KARTOOS_VULN_DIR}" ;;
+    *)                 KARTOOS_STAGE_DIR="${KARTOOS_RUN_DIR}/${stage_name}" ;;
+  esac
+
+  if ! mkdir -p "$KARTOOS_STAGE_DIR" 2>/dev/null; then
+    printf 'Error: Unable to create stage directory "%s".\n' "$KARTOOS_STAGE_DIR" >&2
+    return 1
+  fi
+  export KARTOOS_STAGE_DIR
+
+  if [[ -z "${KARTOOS_CTRL_DIR:-}" ]]; then
+    KARTOOS_CTRL_DIR="$(mktemp -d)"
+    KARTOOS_CTRL_OWNER=1
+    export KARTOOS_CTRL_DIR
+  fi
+  trap '_kartoos_stage_sigint' INT
+
+  if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
+    kartoos_ui_module_start "$stage_name" "${KARTOOS_MODE}"
+  fi
+  _kartoos_append_log "[${stage_name}] Starting (${stage_desc}) | target=${KARTOOS_TARGET} | mode=${KARTOOS_MODE} | no_vuln=${KARTOOS_NO_VULN} | no_portscan=${KARTOOS_NO_PORTSCAN} | no_screenshots=${KARTOOS_NO_SCREENSHOTS} | out=${KARTOOS_STAGE_DIR}"
+}

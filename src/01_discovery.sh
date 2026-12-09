@@ -1,0 +1,435 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=src/lib/flags.sh
+source "${SCRIPT_DIR}/lib/flags.sh"
+
+init_kartoos_stage "01_discovery" "Subdomain discovery" "$@" || exit $?
+
+target="${KARTOOS_TARGET_ASCII:-$KARTOOS_TARGET}"
+target_re="$(printf '%s' "$target" | sed 's/[.[\*^$()+?{}|]/\\&/g')"
+sub_dir="$KARTOOS_STAGE_DIR"
+sub_logs="${sub_dir}/logs"
+mkdir -p "$sub_dir" "$sub_logs"
+
+all_subs="${sub_dir}/all_subdomains.txt"
+dns_alive_subs="${sub_dir}/alive_subdomains_dns.txt"
+http_alive_subs="${sub_dir}/alive_subdomains_http.txt"
+httpx_out="${sub_logs}/httpx_alive.txt"
+
+: > "$all_subs"
+: > "$dns_alive_subs"
+: > "$http_alive_subs"
+: > "$httpx_out"
+
+dnsx_ok=1
+
+tool_failures=0
+_last_merge_summary="0 found (0 new)"
+
+# Mode calibration for stage 1 discovery timeouts and permutation limits
+passive_tool_timeout=180
+amass_timeout_mins=5
+alterx_max_subs=0
+alterx_max_perms=150000
+alterx_dnsx_timeout=300
+shuffledns_timeout=900
+dnsx_alive_timeout=300
+httpx_alive_timeout=300
+
+case "$KARTOOS_MODE" in
+  quick)
+    passive_tool_timeout=60
+    amass_timeout_mins=2
+    alterx_max_subs=100
+    alterx_max_perms=25000
+    alterx_dnsx_timeout=120
+    dnsx_alive_timeout=120
+    httpx_alive_timeout=120
+    ;;
+  standard)
+    passive_tool_timeout=180
+    amass_timeout_mins=5
+    alterx_max_subs=0
+    alterx_max_perms=150000
+    alterx_dnsx_timeout=300
+    dnsx_alive_timeout=300
+    httpx_alive_timeout=300
+    ;;
+  deep)
+    passive_tool_timeout=300
+    amass_timeout_mins=10
+    alterx_max_subs=0
+    alterx_max_perms=0
+    alterx_dnsx_timeout=600
+    shuffledns_timeout=900
+    dnsx_alive_timeout=600
+    httpx_alive_timeout=600
+    ;;
+esac
+
+stage_tmp="$(mktemp -d)"
+_cleanup_01_discovery() {
+  rm -rf -- "$stage_tmp"
+  if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
+    cleanup_kartoos_api_configs
+  fi
+}
+trap _cleanup_01_discovery EXIT
+
+_normalize_subs() {
+  tr '[:upper:]' '[:lower:]' \
+    | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/^\*\.//; s/\.$//' \
+    | grep -E "^([a-z0-9-]+\.)*${target_re}$" || true
+}
+
+_merge_subs_file() {
+  local src_file="$1"
+  local label="$2"
+  local norm_file="${stage_tmp}/${label}.norm"
+  _last_merge_summary="0 found (0 new)"
+  if [[ ! -s "$src_file" ]]; then
+    return 0
+  fi
+
+  _normalize_subs < "$src_file" | sort -u > "$norm_file"
+  local total_count=0
+  local added_count=0
+  if [[ -s "$norm_file" ]]; then
+    total_count="$(wc -l < "$norm_file" | tr -d '[:space:]')"
+    added_count="$(anew -t "$all_subs" < "$norm_file" | wc -l | tr -d '[:space:]')"
+  fi
+  _last_merge_summary="${total_count} found (${added_count} new)"
+}
+
+_run_passive_subdomains() {
+  local sf_out="${sub_logs}/subfinder.txt"
+  local sf_rc=0
+  kartoos_ui_tool_start "subfinder"
+  KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool subfinder -d "$target" -all -silent -o "$sf_out" >/dev/null 2>&1 || sf_rc=$?
+  if kartoos_tool_was_interrupted "$sf_rc"; then
+    kartoos_ui_tool_skip "subfinder" "Ctrl+C"
+  elif [[ "$sf_rc" -eq 0 ]] || [[ "$sf_rc" -eq 124 && -s "$sf_out" ]]; then
+    _merge_subs_file "$sf_out" "subfinder"
+    kartoos_ui_tool_done "subfinder" "$_last_merge_summary"
+  else
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "subfinder"
+  fi
+
+  local af_raw="${stage_tmp}/assetfinder.raw"
+  local af_out="${sub_logs}/assetfinder.txt"
+  local af_rc=0
+  kartoos_ui_tool_start "assetfinder"
+  KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool assetfinder --subs-only "$target" > "$af_raw" 2>/dev/null || af_rc=$?
+  if kartoos_tool_was_interrupted "$af_rc"; then
+    : > "$af_out"
+    kartoos_ui_tool_skip "assetfinder" "Ctrl+C"
+  elif [[ "$af_rc" -eq 0 ]] || [[ "$af_rc" -eq 124 && -s "$af_raw" ]]; then
+    if [[ -s "$af_raw" ]]; then
+      _normalize_subs < "$af_raw" | sort -u > "$af_out"
+    else
+      : > "$af_out"
+    fi
+    _merge_subs_file "$af_out" "assetfinder"
+    kartoos_ui_tool_done "assetfinder" "$_last_merge_summary"
+  else
+    : > "$af_out"
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "assetfinder"
+  fi
+
+  if kartoos_tool_has_key chaos; then
+    local ch_out="${sub_logs}/chaos.txt"
+    local ch_rc=0
+    kartoos_ui_tool_start "chaos"
+    KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool chaos -d "$target" -silent -o "$ch_out" >/dev/null 2>&1 || ch_rc=$?
+    if kartoos_tool_was_interrupted "$ch_rc"; then
+      kartoos_ui_tool_skip "chaos" "Ctrl+C"
+    elif [[ "$ch_rc" -eq 0 ]]; then
+      _merge_subs_file "$ch_out" "chaos"
+      kartoos_ui_tool_done "chaos" "$_last_merge_summary"
+    else
+      tool_failures=$((tool_failures + 1))
+      kartoos_ui_tool_fail "chaos"
+    fi
+  else
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "chaos"
+  fi
+
+  if kartoos_tool_has_key github-subdomains; then
+    local gh_out="${sub_logs}/github_subdomains.txt"
+    local gh_rc=0
+    kartoos_ui_tool_start "github-subdomains"
+    KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool github-subdomains -d "$target" -k -o "$gh_out" >/dev/null 2>&1 || gh_rc=$?
+    if kartoos_tool_was_interrupted "$gh_rc"; then
+      kartoos_ui_tool_skip "github-subdomains" "Ctrl+C"
+    elif [[ "$gh_rc" -eq 0 ]]; then
+      _merge_subs_file "$gh_out" "github-subdomains"
+      kartoos_ui_tool_done "github-subdomains" "$_last_merge_summary"
+    else
+      tool_failures=$((tool_failures + 1))
+      kartoos_ui_tool_fail "github-subdomains"
+    fi
+  else
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "github-subdomains"
+  fi
+
+  local crt_json="${stage_tmp}/crtsh.json"
+  local crt_out="${sub_logs}/crtsh.txt"
+  local crt_rc=0
+  kartoos_ui_tool_start "crt.sh"
+  curl -fsSL --max-time 30 "https://crt.sh/?q=%25.${target}&output=json" -o "$crt_json" 2>/dev/null || crt_rc=$?
+  if kartoos_tool_was_interrupted "$crt_rc"; then
+    : > "$crt_out"
+    kartoos_ui_tool_skip "crt.sh" "Ctrl+C"
+  elif [[ "$crt_rc" -eq 0 ]] && jq -e . "$crt_json" >/dev/null 2>&1; then
+    jq -r '.[].name_value // empty' "$crt_json" 2>/dev/null \
+      | tr '[:space:]' '\n' \
+      | _normalize_subs \
+      | sort -u > "$crt_out" || true
+    _merge_subs_file "$crt_out" "crt.sh"
+    kartoos_ui_tool_done "crt.sh" "$_last_merge_summary"
+  else
+    : > "$crt_out"
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "crt.sh"
+  fi
+
+  local amass_dir="${stage_tmp}/amass_db"
+  local amass_raw="${sub_logs}/amass_raw.txt"
+  local amass_out="${sub_logs}/amass.txt"
+  local am_rc=0
+  local amass_hard_timeout=$(( amass_timeout_mins * 60 + 60 ))
+  mkdir -p "$amass_dir"
+  kartoos_ui_tool_start "amass"
+  KARTOOS_TOOL_TIMEOUT="$amass_hard_timeout" kartoos_run_tool amass enum -d "$target" \
+    -trf "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" \
+    -rf "${KARTOOS_WORDLISTS}/resolvers.txt" \
+    -timeout "$amass_timeout_mins" -nocolor -dir "$amass_dir" -o "$amass_raw" >/dev/null 2>&1 || am_rc=$?
+  if kartoos_tool_was_interrupted "$am_rc"; then
+    : > "$amass_out"
+    kartoos_ui_tool_skip "amass" "Ctrl+C"
+  elif [[ "$am_rc" -eq 0 ]] || [[ "$am_rc" -eq 124 && -s "$amass_raw" ]]; then
+    if [[ -s "$amass_raw" ]]; then
+      (grep -Eoi "([A-Za-z0-9-]+\.)+${target_re}" "$amass_raw" || true) \
+        | _normalize_subs \
+        | sort -u > "$amass_out"
+    else
+      : > "$amass_out"
+    fi
+    _merge_subs_file "$amass_out" "amass"
+    kartoos_ui_tool_done "amass" "$_last_merge_summary"
+  else
+    : > "$amass_out"
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "amass"
+  fi
+}
+
+_run_wordlist_bruteforce() {
+  local wordlist="${KARTOOS_WORDLISTS}/subdomain discovery.txt"
+  local sd_dir="${stage_tmp}/shuffledns"
+  local sd_out="${sub_logs}/shuffledns_bruteforce.txt"
+  mkdir -p "$sd_dir"
+
+  if [[ ! -s "$wordlist" ]]; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "shuffledns"
+    return 0
+  fi
+
+  local sd_rc=0
+  kartoos_ui_tool_start "shuffledns"
+  KARTOOS_TOOL_TIMEOUT="$shuffledns_timeout" kartoos_run_tool shuffledns -d "$target" \
+    -w "$wordlist" \
+    -r "${KARTOOS_WORDLISTS}/resolvers.txt" \
+    -tr "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" \
+    -mode bruteforce -sw -silent \
+    -directory "$sd_dir" -o "$sd_out" >/dev/null 2>&1 || sd_rc=$?
+  if kartoos_tool_was_interrupted "$sd_rc"; then
+    kartoos_ui_tool_skip "shuffledns" "Ctrl+C"
+  elif [[ "$sd_rc" -eq 0 ]] || [[ "$sd_rc" -eq 124 && -f "$sd_out" ]]; then
+    _merge_subs_file "$sd_out" "shuffledns-bruteforce"
+    kartoos_ui_tool_done "shuffledns" "$_last_merge_summary"
+  else
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "shuffledns"
+  fi
+}
+
+_run_alterx_permutations() {
+  local alt_out="${sub_logs}/alterx.txt"
+  if [[ ! -s "$all_subs" ]]; then
+    kartoos_ui_tool_skip "alterx+dnsx"
+    return 0
+  fi
+
+  local alt_seed="${stage_tmp}/alterx_seed.txt"
+  if (( alterx_max_subs > 0 )); then
+    head -n "$alterx_max_subs" "$all_subs" > "$alt_seed"
+  else
+    cp -f "$all_subs" "$alt_seed"
+  fi
+
+  local alt_cand="${stage_tmp}/alterx.cands"
+  local alt_raw="${stage_tmp}/alterx.raw"
+  local ax_rc=0
+  kartoos_ui_tool_start "alterx+dnsx"
+  timeout --foreground -k 3 60 alterx -l "$alt_seed" -en -silent </dev/null > "$alt_cand" 2>/dev/null || ax_rc=$?
+  if kartoos_tool_was_interrupted "$ax_rc"; then
+    : > "$alt_out"
+    kartoos_ui_tool_skip "alterx+dnsx" "Ctrl+C"
+    return 0
+  elif [[ "$ax_rc" -ne 0 && ! -s "$alt_cand" ]]; then
+    : > "$alt_out"
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "alterx+dnsx"
+    return 0
+  fi
+
+  if [[ ! -s "$alt_cand" ]]; then
+    : > "$alt_out"
+    kartoos_ui_tool_done "alterx+dnsx" "0 found (0 new)"
+    return 0
+  fi
+
+  if (( alterx_max_perms > 0 )); then
+    local alt_sliced="${stage_tmp}/alterx_sliced.cands"
+    head -n "$alterx_max_perms" "$alt_cand" > "$alt_sliced"
+    mv -f "$alt_sliced" "$alt_cand"
+  fi
+
+  local dx_rc=0
+  timeout --foreground -k 3 "$alterx_dnsx_timeout" dnsx -l "$alt_cand" -silent -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -t 100 -o "$alt_raw" </dev/null >/dev/null 2>&1 || dx_rc=$?
+  if kartoos_tool_was_interrupted "$dx_rc"; then
+    : > "$alt_out"
+    kartoos_ui_tool_skip "alterx+dnsx" "Ctrl+C"
+  elif [[ "$dx_rc" -eq 0 ]] || [[ "$dx_rc" -eq 124 && -f "$alt_raw" ]]; then
+    if [[ -s "$alt_raw" ]]; then
+      _normalize_subs < "$alt_raw" | sort -u > "$alt_out"
+    else
+      : > "$alt_out"
+    fi
+    _merge_subs_file "$alt_out" "alterx"
+    kartoos_ui_tool_done "alterx+dnsx" "$_last_merge_summary"
+  else
+    : > "$alt_out"
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "alterx+dnsx"
+  fi
+}
+
+_run_dns_alive_check() {
+  : > "$dns_alive_subs"
+  dnsx_ok=1
+
+  if [[ ! -s "$all_subs" ]]; then
+    kartoos_ui_tool_skip "dnsx"
+    return 0
+  fi
+
+  local dns_raw="${sub_logs}/dnsx_alive.txt"
+  : > "$dns_raw"
+  local dx_rc=0
+  kartoos_ui_tool_start "dnsx"
+  KARTOOS_TOOL_TIMEOUT="$dnsx_alive_timeout" kartoos_run_tool dnsx -l "$all_subs" -a -aaaa -cname \
+    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t 100 -o "$dns_raw" >/dev/null 2>&1 || dx_rc=$?
+  if kartoos_tool_was_interrupted "$dx_rc"; then
+    : > "$dns_alive_subs"
+    dnsx_ok=0
+    kartoos_ui_tool_skip "dnsx" "Ctrl+C"
+  elif [[ "$dx_rc" -eq 0 ]] || [[ "$dx_rc" -eq 124 && -s "$dns_raw" ]]; then
+    if [[ -s "$dns_raw" ]]; then
+      _normalize_subs < "$dns_raw" | sort -u > "$dns_alive_subs"
+    else
+      : > "$dns_alive_subs"
+    fi
+    local dns_found=0
+    if [[ -s "$dns_alive_subs" ]]; then
+      dns_found="$(wc -l < "$dns_alive_subs" | tr -d '[:space:]')"
+    fi
+    kartoos_ui_tool_done "dnsx" "${dns_found} alive"
+  else
+    : > "$dns_alive_subs"
+    dnsx_ok=0
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "dnsx"
+  fi
+}
+
+_run_http_alive_check() {
+  : > "$httpx_out"
+  : > "$http_alive_subs"
+
+  local http_input=""
+  if [[ -s "$dns_alive_subs" ]]; then
+    http_input="$dns_alive_subs"
+  elif [[ "$dnsx_ok" -eq 0 && -s "$all_subs" ]]; then
+    http_input="$all_subs"
+  else
+    kartoos_ui_tool_skip "httpx"
+    return 0
+  fi
+
+  local hx_rc=0
+  kartoos_ui_tool_start "httpx"
+  KARTOOS_TOOL_TIMEOUT="$httpx_alive_timeout" kartoos_run_tool httpx -l "$http_input" -silent -nc -duc -no-stdin -t 50 -timeout 10 -retries 1 -o "$httpx_out" >/dev/null 2>&1 || hx_rc=$?
+  if kartoos_tool_was_interrupted "$hx_rc"; then
+    : > "$httpx_out"
+    : > "$http_alive_subs"
+    kartoos_ui_tool_skip "httpx" "Ctrl+C"
+  elif [[ "$hx_rc" -eq 0 ]] || [[ "$hx_rc" -eq 124 && -s "$httpx_out" ]]; then
+    if [[ -s "$httpx_out" ]]; then
+      tr '[:upper:]' '[:lower:]' < "$httpx_out" \
+        | sed -E 's#^https?://##; s#[/?#].*$##; s#^[^@]+@##; s#:[0-9]+$##' \
+        | _normalize_subs \
+        | sort -u > "$http_alive_subs"
+    else
+      : > "$http_alive_subs"
+    fi
+    local http_found=0
+    if [[ -s "$http_alive_subs" ]]; then
+      http_found="$(wc -l < "$http_alive_subs" | tr -d '[:space:]')"
+    fi
+    kartoos_ui_tool_done "httpx" "${http_found} alive"
+  else
+    : > "$httpx_out"
+    : > "$http_alive_subs"
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "httpx"
+  fi
+}
+
+_kartoos_append_log "[01_discovery] Profile [${KARTOOS_MODE}] for ${KARTOOS_TARGET} -> ${sub_dir}"
+case "$KARTOOS_MODE" in
+  quick|standard)
+    _run_passive_subdomains
+    _run_alterx_permutations
+    ;;
+  deep)
+    _run_passive_subdomains
+    _run_wordlist_bruteforce
+    _run_alterx_permutations
+    ;;
+esac
+
+if [[ -s "$all_subs" ]]; then
+  sort -u -o "$all_subs" "$all_subs"
+fi
+
+_run_dns_alive_check
+
+_run_http_alive_check
+
+final_count="$(wc -l < "$all_subs" | tr -d '[:space:]')"
+dns_count="$(wc -l < "$dns_alive_subs" | tr -d '[:space:]')"
+http_count="$(wc -l < "$http_alive_subs" | tr -d '[:space:]')"
+_kartoos_append_log "[01_discovery] Summary: ${final_count} all (${all_subs}), ${dns_count} dns-alive (${dns_alive_subs}), ${http_count} http-alive (${http_alive_subs}) (${tool_failures} error(s))"
+
+if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
+  kartoos_ui_module_done "01_discovery" "${final_count} all, ${dns_count} dns, ${http_count} http"
+fi

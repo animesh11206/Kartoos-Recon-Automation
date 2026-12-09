@@ -1,0 +1,283 @@
+# Kartoos
+
+**Kartoos** is a containerized, 7-stage automated reconnaissance and vulnerability scanning pipeline built for penetration testers and security researchers. It chains industry-standard open-source security tools behind unified target validation, centralized API configuration, calibrated scan profiles (`--quick`, `standard`, `--deep`), per-host structured outputs, and a clean single-line live terminal UI.
+
+> **Authorization Notice:** Only run Kartoos against domains and assets for which you have explicit permission to test.
+
+---
+
+## Features
+
+- **7-Stage Modular Pipeline (`01` → `07`)**
+  1. **`01_discovery` — Subdomain Discovery**: Aggregates passive sources (`subfinder`, `assetfinder`, `chaos`, `github-subdomains`, `crt.sh`, `amass`), adds `shuffledns` (`massdns`) wordlist brute-forcing in `--deep` mode, generates DNS permutations (`alterx` + `dnsx`), and verifies live DNS (`dnsx`) and HTTP/HTTPS hosts (`httpx`).
+  2. **`02_infrastructure` — Infrastructure & Cloud Mapping**: Maps subdomains to IPv4/IPv6 addresses, CNAMEs, and CDNs (`dnsx`), resolves ASNs and IP CIDR ranges (`asnmap`), and hunts public cloud assets (`cloud_enum`).
+  3. **`03_probing` — Port & Service Scanning**: Performs fast port discovery with `naabu` followed by targeted `nmap` service/version detection (`-sV`, plus `-sC` in `--deep`), partitioned into per-host folders (`hosts/<host>/`). Skippable via `--no-portscan`.
+  4. **`04_crawling` — URL Harvesting, JavaScript & Secrets, VHosts, Parameters & APIs**:
+     - Crawls live endpoints and non-80/443 web services (`katana`), pulls historical URLs (`gau`), and deduplicates URLs (`uro`).
+     - Downloads in-scope JavaScript files (filtering out SPA HTML catch-all responses), beautifies code (`jsluice format`) without storing duplicate raw copies, extracts endpoints with per-origin path resolution (`jsluice urls`, `xnlinkfinder`), and runs multi-engine secret detection (`jsluice secrets`, `xnlinkfinder`, `gitleaks`, `trufflehog`).
+     - Fuzzes virtual hosts (`ffuf`), discovers hidden parameters (`x8`), maps REST/API routes (`kr` Kiterunner), and conditionally audits GraphQL endpoints (`graphql-cop`) when GraphQL leads exist.
+  5. **`05_httpx` — Live HTTP Probing & Tech Fingerprinting**: Probes all discovered hosts, non-80/443 HTTP services, VHosts, API routes, GraphQL leads, and crawled/historical URLs with `httpx` (`-sc -cl -title -td -server -cdn -location`), filtering out dead `404`/`410` endpoints into `recon/06-httpx/live_urls.txt` and per-host summaries.
+  6. **`06_screenshots` — Headless Visual Capture**: Captures PNG screenshots and page titles across live HTTP URLs, non-80/443 HTTP services, DNS-resolvable VHosts, GraphQL endpoints, and verified Stage 5 URLs using `gowitness` v3 and headless Chromium, organized under `screenshots/hosts/<host>/`. Skippable via `--no-screenshots`.
+  7. **`07_vuln` — Vulnerability & Takeover Scanning**: Runs `nuclei`, `nikto` (`standard`/`deep`), `subzy` subdomain takeover checks (`standard`/`deep`), and `interactsh-client` OAST out-of-band listeners (`deep`) against verified live targets, sorting findings by severity (`CRITICAL` → `INFO`) both globally and per host. Skippable via `--no-vuln`.
+- **Clean Consolidated & Per-Host Output Layout**: Every stage produces consolidated top-level file(s), per-host subdirectories (`hosts/<host>/`), and raw tool artifacts (`logs/`).
+- **Unified Terminal UI & Clean Logs**: Real-time ANSI status updates on TTY (`[~]` running, `[+]` done with counts and timing, `[-]` skipped, `[x]` error) paired with an ANSI-free `run.log` at the run root. Respects `NO_COLOR`.
+- **Centralized API Key Management (`api.env`)**: Renders scoped provider configs at runtime for `subfinder`, `amass`, `gau`, `github-subdomains`, `chaos`, `asnmap`, `trufflehog`, `nuclei`, and `interactsh-client` with `0600` temp permissions and automatic cleanup.
+- **Fault-Tolerant Execution**: Individual tool timeouts, missing API keys, or unreachable endpoints mark `[x] <tool> error` without aborting downstream pipeline stages.
+- **Cross-Platform Host Wrappers & IDN Support**: Includes native launchers for Linux/macOS Bash (`./kartoos`), Windows PowerShell (`kartoos.ps1`), and Windows CMD (`kartoos.cmd`), supporting both ASCII and Unicode/Punycode (`xn--`) domains.
+
+---
+
+## Prerequisites
+
+- **Docker** (Docker Engine on Linux/WSL or Docker Desktop on Windows/macOS)
+- **Host Shell** (one of):
+  - **Linux / macOS / Git Bash / WSL**: `bash` (`python3` optional on host for non-ASCII Unicode IDN domains)
+  - **Windows**: PowerShell 5.1+ (`kartoos.ps1`) or Command Prompt (`kartoos.cmd`)
+
+---
+
+## Installation
+
+### 1. Clone or Download the Repository
+
+```bash
+cd "Kartoos (Recon pipeline)"
+```
+
+### 2. Build the Docker Image
+
+Build the container image from the repository root (`Dockerfile` compiles/installs all Go, Rust, Python, Ruby/Perl, and Chromium tooling, wordlists, and Nuclei templates):
+
+```bash
+docker build -t kartoos:latest .
+```
+
+To use a custom image tag at runtime, export `KARTOOS_IMAGE` before invoking a launcher:
+
+```bash
+export KARTOOS_IMAGE="kartoos:dev"
+```
+
+### 3. Prepare the Host Wrapper
+
+- **Linux / macOS / WSL**:
+  ```bash
+  chmod +x kartoos output/create_output.sh
+  ```
+  *(Optional)* Add the repository directory to your `PATH` or create a symlink:
+  ```bash
+  sudo ln -sf "$(pwd)/kartoos" /usr/local/bin/kartoos
+  ```
+- **Windows (PowerShell)**:
+  ```powershell
+  # Run directly with:
+  .\kartoos.ps1 example.com
+  # If script execution policy blocks local scripts:
+  Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+  ```
+- **Windows (Command Prompt / CMD)**:
+  ```cmd
+  kartoos.cmd example.com
+  ```
+
+---
+
+## API Configuration (`api.env`)
+
+Kartoos reads optional API credentials from `api.env` in the repository root and mounts them into the container via `--env-file`. If you do not configure keys, passive free sources still work while keyed tools fail gracefully (`[x] <tool> error`) without halting the run.
+
+Edit `api.env` and populate the services you have keys for:
+
+| Provider / Variable | Used By | Purpose |
+|---|---|---|
+| `PDCP_API_KEY`, `CHAOS_KEY` | `chaos`, `asnmap`, `subfinder`, `nuclei`, `interactsh-client` | ProjectDiscovery Cloud Platform / Chaos / ASN lookups |
+| `GITHUB_TOKEN` | `github-subdomains`, `subfinder`, `trufflehog` | GitHub subdomain & repository scraping (comma-separated tokens supported) |
+| `SHODAN_API_KEY` | `subfinder`, `amass` | Shodan passive DNS & host intel |
+| `SECURITYTRAILS_API_KEY` | `subfinder`, `amass` | SecurityTrails DNS history |
+| `VIRUSTOTAL_API_KEY` *(or `VT_API_KEY`)* | `subfinder`, `amass`, `gau`, `assetfinder` | VirusTotal domain/URL intel |
+| `CENSYS_API_ID`, `CENSYS_API_SECRET` | `subfinder`, `amass` | Censys certificate/host enumeration |
+| `URLSCAN_API_KEY` *(or `GAU_URLSCAN_API_KEY`)* | `subfinder`, `gau` | urlscan.io URL & domain intel |
+| `FOFA_EMAIL` + `FOFA_API_KEY` *(or `FOFA_KEY`)* | `subfinder`, `amass`, `nuclei` | FOFA host & service search |
+| `BINARYEDGE_API_KEY`, `BUFFEROVER_API_KEY`, `BUILTWITH_API_KEY`, `CERTSPOTTER_API_KEY`, `HUNTER_API_KEY`, `INTELX_API_KEY`, `LEAKIX_API_KEY`, `NETLAS_API_KEY`, `PASSIVETOTAL_USERNAME` + `PASSIVETOTAL_API_KEY`, `QUAKE_API_KEY`, `WHOISXML_API_KEY`, `THREATBOOK_API_KEY`, `FULLHUNT_API_KEY`, `DNSDB_API_KEY`, `BEVIGIL_API_KEY`, `ZOOMEYE_API_KEY` *(or `ZOOMEYE_USERNAME` + `ZOOMEYE_PASSWORD`, `ZOOMEYE_HOST`)*, `FB_APP_ID` + `FB_APP_SECRET`, `C99_API_KEY`, `CHINAZ_API_KEY`, `DNSREPO_API_KEY`, `PROFUNDIS_API_KEY`, `REDHUNTLABS_API_KEY`, `ROBTEX_API_KEY`, `SPYSE_API_TOKEN` | `subfinder`, `amass`, `assetfinder` *(depends on provider)* | Additional passive subdomain & DNS intel sources (see `api.env` for full list) |
+| `INTERACTSH_TOKEN`, `INTERACTSH_SERVER` | `interactsh-client`, `nuclei` | Custom/authenticated Interactsh OAST server |
+
+> Keep `api.env` private (`.gitignore` already excludes `api.env`). Do not wrap values in outer quotes unless part of the key itself.
+
+---
+
+## Usage
+
+### Syntax
+
+```text
+kartoos <target> [OPTIONS]
+kartoos -h | --help
+```
+
+### Arguments & Options
+
+| Flag / Argument | Description |
+|---|---|
+| `<target>` | Target domain name (e.g., `example.com`, `sub.example.com`, or IDN `münchen.de` / `xn--mnchen-3ya.de`). |
+| `-o, --output <dir>` | Host base output directory (`<dir>/<target>/<UTC_TIMESTAMP>/`). Defaults to the Kartoos root directory. Supports `--output=<dir>` and `-o=<dir>`. |
+| `--quick` | Fast reconnaissance profile (smaller wordlist slices, shallow crawling, skip Nikto/Subzy, top-100 ports). Mutually exclusive with `--deep`. |
+| `--deep` | Deep reconnaissance profile (2.17M subdomain wordlist brute-force, full port range, `-sC`, full wordlists, larger JS/crawl limits, Interactsh OAST). Mutually exclusive with `--quick`. |
+| `--no-portscan` | Skip port scanning and service fingerprinting (`naabu`, `nmap`) in Stage 3. |
+| `--no-screenshots` | Skip headless web screenshots (`gowitness`) in Stage 6 and omit the `screenshots/` directory. |
+| `--no-vuln` | Skip vulnerability scanning (`nuclei`, `nikto`, `subzy`, `interactsh-client`) in Stage 7 and omit the `vuln-analysis/` directory. |
+| `-h, --help` | Print CLI help and exit. |
+
+### Scan Profiles
+
+| Capability | `--quick` | `standard` *(default)* | `--deep` |
+|---|---|---|---|
+| Subdomain Passive Timeout / Amass | 60s tools / 2m `amass` | 180s tools / 5m `amass` | 300s tools / 10m `amass` |
+| `shuffledns` Bruteforce (`2,171,687` words) | Off | Off | **On** (`900s` cap) |
+| `alterx` Permutations Cap | `25,000` (from top 100 subs) | `150,000` | Unlimited (`600s` `dnsx` cap) |
+| `cloud_enum` | `-qs -t 10` (`180s` cap) | `-t 15` (`300s` cap) | `-t 20` (`600s` cap) |
+| `naabu` / `nmap` | `-tp 100` / `-sV` | `-tp 1000` / `-sV` | `-tp full` / `-sV -sC` |
+| `katana` Crawl Depth, Targets & JS Limit | `-d 3`, `30` targets, `2m` / up to `100` JS files | `-d 4`, `100` targets, `4m` / up to `300` JS files | `-d 5`, `250` targets, `6m` / up to `800` JS files |
+| `ffuf` VHosts (`110,000` words) | Top `500` words (`3` origins) | Full wordlist (`8` origins) | Full wordlist (`20` origins) |
+| `x8` Hidden Params (`52,322` words) | Top `500` words (`5` URLs) | Full wordlist (`20` URLs) | Full wordlist (`50` URLs) |
+| `kr` Kiterunner API Routes | Top `150` schemas (`5` hosts) | Full `.kite` (`15` hosts) | Full `.kite` (`40` routes / `25` parallel hosts) |
+| `httpx` Post-Crawl Verification | Up to `2,000` targets | Up to `10,000` targets | Up to `50,000` targets |
+| `gowitness` Screenshot Cap | Up to `25` targets | Up to `75` targets | Up to `200` targets |
+| `nuclei` Templates & Severities | Exposures/Misconfig/Panels/Takeovers/Logins (`critical,high,medium`, `-ni`) | `http`, `ssl`, `dns` (`critical`..`low`, `-etags dos,fuzz`, `-ni`) | All templates (`critical`..`info`, `-etags dos`, OAST on) |
+| `nikto` & `subzy` | Skipped | Enabled (`5` Nikto hosts) | Enabled (`15` Nikto hosts) |
+| `interactsh-client` (OAST) | Skipped | Skipped | **Enabled** |
+
+### Examples
+
+#### Linux / macOS / WSL (`./kartoos`)
+
+```bash
+# Default standard scan writing output to ./example.com/<timestamp>/
+./kartoos example.com
+
+# Fast surface check to a custom directory without port scan or screenshots
+./kartoos example.com --quick --no-portscan --no-screenshots -o ~/recon-runs
+
+# Full deep assessment skipping vulnerability scanning
+./kartoos example.com --deep --no-vuln -o ./scans
+```
+
+#### Windows PowerShell (`.\kartoos.ps1`)
+
+```powershell
+# Standard scan
+.\kartoos.ps1 example.com
+
+# Quick scan with custom output path
+.\kartoos.ps1 example.com --quick -o C:\ReconOutput
+
+# Deep scan with no vulnerability stage
+.\kartoos.ps1 example.com --deep --no-vuln
+```
+
+#### Windows Command Prompt (`kartoos.cmd`)
+
+```cmd
+kartoos.cmd example.com --quick -o C:\ReconOutput
+```
+
+#### Running an Individual Stage Directly Inside Docker
+
+Each stage script (`01_discovery.sh` through `07_vuln.sh`) can also be invoked standalone by mounting `/output`:
+
+```bash
+docker run --rm --entrypoint /opt/kartoos/src/04_crawling.sh \
+  -v "$(pwd)/runs:/output" \
+  --env-file api.env \
+  kartoos:latest example.com --quick
+```
+
+---
+
+## Output Directory Structure
+
+Every run creates `<output_dir>/<target>/<YYYY-MM-DD_HH-MM-SS>/` with consolidated files at each stage root, per-host subdirectories under `hosts/<host>/`, and raw tool output under `logs/`:
+
+```text
+<output_dir>/<target>/<YYYY-MM-DD_HH-MM-SS>/
+├── run.log                                   # ANSI-free full pipeline log
+├── recon/
+│   ├── 01-subdomains/
+│   │   ├── all_subdomains.txt                # Deduplicated passive + brute + permuted subdomains
+│   │   ├── alive_subdomains_dns.txt          # Wildcard-filtered DNS-resolving subdomains
+│   │   ├── alive_subdomains_http.txt         # Hostnames responding to HTTP/HTTPS
+│   │   └── logs/                             # subfinder, assetfinder, chaos, github, crtsh, amass, shuffledns, alterx, dnsx, httpx raw outputs
+│   ├── 02-infrastructure/
+│   │   ├── ips.txt                           # Unified deduplicated IPv4 + IPv6 addresses
+│   │   ├── subdomain_ip_map.txt              # subdomain -> IPs [cname: ...] [cdn: ...]
+│   │   ├── ip_asn_map.txt                    # IP -> ASN / Org / Country / CIDR
+│   │   ├── asn_cidrs.txt                     # Unique discovered IP CIDR ranges
+│   │   ├── cloud_assets.txt                  # Discovered AWS/Azure/GCP assets
+│   │   └── logs/                             # dnsx.jsonl, asnmap.jsonl, cloud_enum_raw.txt
+│   ├── 03-scans/
+│   │   ├── hosts/
+│   │   │   └── <ip_or_host>/
+│   │   │       ├── open_ports.txt            # Open ports for host (naabu)
+│   │   │       ├── services.txt              # Detected services & versions (nmap)
+│   │   │       └── subdomains.txt            # Subdomains mapped to this IP (when resolved)
+│   │   └── logs/                             # naabu_ports.txt, nmap_services.txt, services_map.txt
+│   ├── 04-urls/
+│   │   ├── all_urls.txt                      # Consolidated deduplicated URLs
+│   │   ├── all_js.txt                        # All discovered in-scope JS/MJS URLs
+│   │   ├── all_parameters.txt                # Combined URL query, form, link & x8 parameter names
+│   │   ├── hosts/
+│   │   │   └── <host>/
+│   │   │       ├── urls.txt                  # Live & historical URLs for this host
+│   │   │       ├── js_urls.txt               # JS URLs belonging to this host
+│   │   │       └── parameters.txt            # Parameter names discovered on this host
+│   │   └── logs/                             # katana, gau, jsluice, xnlinkfinder, x8 logs
+│   ├── 05-content-discovery/
+│   │   ├── all_vhosts.txt                    # Virtual hosts discovered by ffuf
+│   │   ├── all_api_endpoints.txt             # API paths consolidated from URLs, JS & Kiterunner
+│   │   ├── all_graphql_leads.txt             # Discovered GraphQL / playground endpoints
+│   │   ├── all_graphql_issues.txt            # graphql-cop findings (when GraphQL leads exist)
+│   │   ├── hosts/
+│   │   │   └── <host>/
+│   │   │       ├── vhosts.txt                # VHosts tied to this host/origin
+│   │   │       ├── api_endpoints.txt         # API endpoints on this host
+│   │   │       └── graphql_leads.txt         # GraphQL endpoints on this host
+│   │   └── logs/                             # ffuf_vhosts.jsonl, kr_api.*, graphql_cop.json
+│   └── 06-httpx/
+│       ├── live_urls.txt                     # Verified live non-404/410 URLs from Stages 1-4
+│       ├── httpx_summary.txt                 # [status] url [len | title | tech | server | cdn | loc]
+│       ├── status_2xx.txt                    # Filtered 2xx responses
+│       ├── status_3xx.txt                    # Filtered 3xx redirects
+│       ├── status_401_403.txt                # Filtered 401/403 auth-gated endpoints
+│       ├── status_5xx.txt                    # Filtered 5xx server error endpoints
+│       ├── technologies.txt                  # Detected technologies, servers & CDNs
+│       ├── hosts/
+│       │   └── <host>/
+│       │       ├── overview.txt              # Per-host counts, status breakdown, tech, servers & titles
+│       │       ├── live_urls.txt             # Verified live URLs for this host
+│       │       ├── httpx_summary.txt         # Per-host HTTP probe metadata (sorted by status)
+│       │       ├── status_*.txt              # Per-host 2xx / 3xx / 401_403 / 5xx filtered views
+│       │       └── technologies.txt          # Per-host detected technologies, servers & CDNs
+│       └── logs/                             # httpx.jsonl
+├── javascript/
+│   ├── all_js_endpoints.txt                  # <source_js_url> -> <endpoint> [metadata] [tool]
+│   ├── all_secrets.txt                       # Merged jsluice, xnlinkfinder, gitleaks & trufflehog hits
+│   ├── beautified/
+│   │   └── <host>/                           # Beautified downloaded JS/MJS files
+│   ├── hosts/
+│   │   └── <host>/
+│   │       ├── js_endpoints.txt              # JS-extracted endpoints attributed to this host
+│   │       └── secrets.txt                   # Secret hits attributed to this host
+│   └── logs/                                 # js_manifest.tsv, gitleaks.json, trufflehog.jsonl, jsluice/xnlinkfinder secret logs
+├── screenshots/                              # Omitted when --no-screenshots is passed
+│   ├── all_screenshots.txt                   # [status] url | "title" -> hosts/<host>/<file>.png
+│   ├── hosts/
+│   │   └── <host>/
+│   │       ├── screenshots.txt               # Per-host screenshot index
+│   │       └── *.png                         # Headless Chromium captures
+│   └── logs/                                 # gowitness.jsonl
+└── vuln-analysis/                            # Omitted when --no-vuln is passed
+    ├── all_vulnerabilities.txt               # Severity-sorted findings (nuclei, nikto, subzy, OAST)
+    ├── hosts/
+    │   └── <host>/
+    │       └── vulnerabilities.txt           # Severity-sorted findings for this host
+    └── logs/                                 # nuclei.jsonl, nikto.json, subzy.json, interactsh.*
+```

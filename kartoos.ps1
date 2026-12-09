@@ -1,0 +1,378 @@
+$ErrorActionPreference = "Stop"
+
+$Image = if ($env:KARTOOS_IMAGE) { $env:KARTOOS_IMAGE } else { "kartoos:latest" }
+
+function Test-IdnLabelChars {
+    param([string]$Label)
+
+    if ([string]::IsNullOrEmpty($Label) -or $Label.StartsWith('-') -or $Label.EndsWith('-')) {
+        return $false
+    }
+
+    $allowedCats = @(
+        [System.Globalization.UnicodeCategory]::UppercaseLetter,
+        [System.Globalization.UnicodeCategory]::LowercaseLetter,
+        [System.Globalization.UnicodeCategory]::TitlecaseLetter,
+        [System.Globalization.UnicodeCategory]::ModifierLetter,
+        [System.Globalization.UnicodeCategory]::OtherLetter,
+        [System.Globalization.UnicodeCategory]::NonSpacingMark,
+        [System.Globalization.UnicodeCategory]::SpacingCombiningMark,
+        [System.Globalization.UnicodeCategory]::DecimalDigitNumber
+    )
+    $markCats = @(
+        [System.Globalization.UnicodeCategory]::NonSpacingMark,
+        [System.Globalization.UnicodeCategory]::SpacingCombiningMark,
+        [System.Globalization.UnicodeCategory]::EnclosingMark
+    )
+
+    for ($i = 0; $i -lt $Label.Length; ) {
+        $ch = $Label[$i]
+        $step = 1
+        if ([char]::IsSurrogate($ch)) {
+            if (-not [char]::IsSurrogatePair($Label, $i)) {
+                return $false
+            }
+            $cat = [System.Globalization.CharUnicodeInfo]::GetUnicodeCategory($Label, $i)
+            $step = 2
+        } else {
+            $cp = [int][char]$ch
+            if ($cp -lt 0x80) {
+                if (-not (($cp -ge 0x41 -and $cp -le 0x5A) -or ($cp -ge 0x61 -and $cp -le 0x7A) -or ($cp -ge 0x30 -and $cp -le 0x39) -or $cp -eq 0x2D)) {
+                    return $false
+                }
+                $i += 1
+                continue
+            }
+            $cat = [System.Globalization.CharUnicodeInfo]::GetUnicodeCategory($Label, $i)
+        }
+
+        if ($i -eq 0 -and ($markCats -contains $cat)) {
+            return $false
+        }
+        if (-not ($allowedCats -contains $cat)) {
+            return $false
+        }
+        $i += $step
+    }
+
+    return $true
+}
+
+function Test-ValidDomain {
+    param([string]$Domain)
+
+    if ([string]::IsNullOrEmpty($Domain)) {
+        return $false
+    }
+    for ($i = 0; $i -lt $Domain.Length; $i++) {
+        $ch = $Domain[$i]
+        if ([char]::IsWhiteSpace($ch)) {
+            return $false
+        }
+        $cp = [int][char]$ch
+        if ($cp -lt 0x20 -or $cp -eq 0x7F) {
+            return $false
+        }
+    }
+    if (-not $Domain.Contains('.') -or $Domain.StartsWith('.') -or $Domain.EndsWith('.') -or $Domain.Contains('..')) {
+        return $false
+    }
+
+    $labels = $Domain.Split('.')
+    if ($labels.Count -lt 2) {
+        return $false
+    }
+
+    $idn = New-Object System.Globalization.IdnMapping
+    $idn.UseStd3AsciiRules = $true
+    $asciiLabels = @()
+    $decodedTld = ''
+    $asciiLabelRegex = '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'
+
+    for ($idx = 0; $idx -lt $labels.Count; $idx++) {
+        $label = $labels[$idx]
+        if ([string]::IsNullOrEmpty($label)) {
+            return $false
+        }
+
+        $isAscii = $true
+        for ($k = 0; $k -lt $label.Length; $k++) {
+            if ([int][char]$label[$k] -ge 0x80) {
+                $isAscii = $false
+                break
+            }
+        }
+
+        if ($isAscii) {
+            if ($label.Length -gt 63 -or ($label -notmatch $asciiLabelRegex)) {
+                return $false
+            }
+            $lower = $label.ToLowerInvariant()
+            if ($lower.StartsWith('xn--')) {
+                if ($lower.Length -le 4) {
+                    return $false
+                }
+                try {
+                    $u = $idn.GetUnicode($lower)
+                    $a = $idn.GetAscii($u).ToLowerInvariant()
+                } catch {
+                    return $false
+                }
+                if ($a -ne $lower) {
+                    return $false
+                }
+                $uAscii = $true
+                for ($k = 0; $k -lt $u.Length; $k++) {
+                    if ([int][char]$u[$k] -ge 0x80) {
+                        $uAscii = $false
+                        break
+                    }
+                }
+                if ($uAscii -or -not (Test-IdnLabelChars -Label $u)) {
+                    return $false
+                }
+                if ($idx -eq $labels.Count - 1) {
+                    $decodedTld = $u
+                }
+            }
+            $asciiLabels += $lower
+        } else {
+            if ($label.ToLowerInvariant().StartsWith('xn--') -or -not (Test-IdnLabelChars -Label $label)) {
+                return $false
+            }
+            try {
+                $a = $idn.GetAscii($label).ToLowerInvariant()
+                $u = $idn.GetUnicode($a)
+                $a2 = $idn.GetAscii($u).ToLowerInvariant()
+            } catch {
+                return $false
+            }
+            if ($a -ne $a2 -or $a.Length -lt 1 -or $a.Length -gt 63 -or ($a -notmatch $asciiLabelRegex)) {
+                return $false
+            }
+            if ($idx -eq $labels.Count - 1) {
+                $decodedTld = $u
+            }
+            $asciiLabels += $a
+        }
+    }
+
+    $asciiDomain = $asciiLabels -join '.'
+    if ($asciiDomain.Length -gt 253) {
+        return $false
+    }
+
+    $tld = $asciiLabels[$asciiLabels.Count - 1]
+    if ($tld.StartsWith('xn--')) {
+        if ([string]::IsNullOrEmpty($decodedTld)) {
+            return $false
+        }
+        $letterCats = @(
+            [System.Globalization.UnicodeCategory]::UppercaseLetter,
+            [System.Globalization.UnicodeCategory]::LowercaseLetter,
+            [System.Globalization.UnicodeCategory]::TitlecaseLetter,
+            [System.Globalization.UnicodeCategory]::ModifierLetter,
+            [System.Globalization.UnicodeCategory]::OtherLetter
+        )
+        $hasLetter = $false
+        for ($i = 0; $i -lt $decodedTld.Length; ) {
+            $cat = [System.Globalization.CharUnicodeInfo]::GetUnicodeCategory($decodedTld, $i)
+            if ($letterCats -contains $cat) {
+                $hasLetter = $true
+                break
+            }
+            $i += if ([char]::IsSurrogatePair($decodedTld, $i)) { 2 } else { 1 }
+        }
+        if (-not $hasLetter) {
+            return $false
+        }
+    } elseif ($tld -notmatch '^[a-z]{2,63}$') {
+        return $false
+    }
+
+    return $true
+}
+
+$OutDir = $null
+$HasHelp = $false
+$Target = $null
+$Mode = "standard"
+$ModeSet = $false
+$NoVuln = $false
+$NoPortscan = $false
+$NoScreenshots = $false
+$BadHostArgs = $false
+$ForwardArgs = @()
+
+for ($i = 0; $i -lt $args.Count; $i++) {
+    $arg = [string]$args[$i]
+    switch -Regex ($arg) {
+        '^(-h|--help)$' {
+            $HasHelp = $true
+            $ForwardArgs += $arg
+            break
+        }
+        '^(-o|--output)$' {
+            if ($i + 1 -ge $args.Count -or [string]::IsNullOrWhiteSpace([string]$args[$i + 1])) {
+                [Console]::Error.WriteLine("Error: $arg requires a directory path.")
+                exit 1
+            }
+            $i++
+            $OutDir = [string]$args[$i]
+            break
+        }
+        '^--output=(.*)$' {
+            $OutDir = $Matches[1]
+            if ([string]::IsNullOrWhiteSpace($OutDir)) {
+                [Console]::Error.WriteLine("Error: --output= requires a directory path.")
+                exit 1
+            }
+            break
+        }
+        '^-o=(.*)$' {
+            $OutDir = $Matches[1]
+            if ([string]::IsNullOrWhiteSpace($OutDir)) {
+                [Console]::Error.WriteLine("Error: -o= requires a directory path.")
+                exit 1
+            }
+            break
+        }
+        '^--quick$' {
+            if ($ModeSet -and $Mode -ne "quick") {
+                $BadHostArgs = $true
+            }
+            $Mode = "quick"
+            $ModeSet = $true
+            $ForwardArgs += $arg
+            break
+        }
+        '^--deep$' {
+            if ($ModeSet -and $Mode -ne "deep") {
+                $BadHostArgs = $true
+            }
+            $Mode = "deep"
+            $ModeSet = $true
+            $ForwardArgs += $arg
+            break
+        }
+        '^--no-vuln$' {
+            $NoVuln = $true
+            $ForwardArgs += $arg
+            break
+        }
+        '^--no-portscan$' {
+            $NoPortscan = $true
+            $ForwardArgs += $arg
+            break
+        }
+        '^--no-screenshots$' {
+            $NoScreenshots = $true
+            $ForwardArgs += $arg
+            break
+        }
+        '^-' {
+            $BadHostArgs = $true
+            $ForwardArgs += $arg
+            break
+        }
+        default {
+            if ([string]::IsNullOrEmpty($Target)) {
+                $Target = $arg
+            } else {
+                $BadHostArgs = $true
+            }
+            $ForwardArgs += $arg
+            break
+        }
+    }
+}
+
+$DockerArgs = @("run", "--rm")
+
+if (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+    $DockerArgs += "-it"
+} elseif ([Console]::IsInputRedirected) {
+    $DockerArgs += "-i"
+}
+
+$DockerArgs += @("-v", "${PWD}:/workspace")
+
+if (-not $HasHelp) {
+    if ([string]::IsNullOrWhiteSpace($OutDir)) {
+        $OutDir = $PSScriptRoot
+    }
+
+    if ($OutDir -eq "~") {
+        $OutDir = $HOME
+    } elseif ($OutDir -match '^~[\\/](.+)$') {
+        $OutDir = Join-Path $HOME $Matches[1]
+    }
+
+    $AbsOutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
+
+    if (Test-Path -LiteralPath $AbsOutDir -PathType Leaf) {
+        [Console]::Error.WriteLine("Error: Output path `"$AbsOutDir`" exists and is not a directory.")
+        exit 1
+    }
+
+    try {
+        if (-not (Test-Path -LiteralPath $AbsOutDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $AbsOutDir -Force | Out-Null
+        }
+        $ProbeFile = Join-Path $AbsOutDir ".kartoos_write_test.$PID"
+        [System.IO.File]::WriteAllText($ProbeFile, "")
+        Remove-Item -LiteralPath $ProbeFile -Force
+    } catch {
+        [Console]::Error.WriteLine("Error: Cannot create or write to output directory `"$AbsOutDir`": $($_.Exception.Message)")
+        exit 1
+    }
+
+    $CreateScript = Join-Path (Join-Path $PSScriptRoot "output") "create_output.ps1"
+    if (-not (Test-Path -LiteralPath $CreateScript -PathType Leaf)) {
+        [Console]::Error.WriteLine("Error: cant create output struct (missing $CreateScript)")
+        exit 1
+    }
+
+    $RunTimestamp = [DateTime]::UtcNow.ToString('yyyy-MM-dd_HH-mm-ss')
+    $CreateArgs = @($AbsOutDir)
+    if (-not $BadHostArgs -and -not [string]::IsNullOrEmpty($Target) -and (Test-ValidDomain -Domain $Target)) {
+        $CreateArgs += @($Target, "--timestamp", $RunTimestamp)
+        if ($Mode -eq "quick") {
+            $CreateArgs += "--quick"
+        } elseif ($Mode -eq "deep") {
+            $CreateArgs += "--deep"
+        }
+        if ($NoVuln) {
+            $CreateArgs += "--no-vuln"
+        }
+        if ($NoPortscan) {
+            $CreateArgs += "--no-portscan"
+        }
+        if ($NoScreenshots) {
+            $CreateArgs += "--no-screenshots"
+        }
+    }
+
+    $PsExe = (Get-Process -Id $PID).Path
+    $PrevErrPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $PsExe -NoProfile -ExecutionPolicy Bypass -File $CreateScript @CreateArgs
+    $ChildExit = $LASTEXITCODE
+    $ErrorActionPreference = $PrevErrPref
+    if ($ChildExit -ne 0) {
+        [Console]::Error.WriteLine("Error: cant create output struct")
+        exit 1
+    }
+
+    $DockerArgs += @("-v", "${AbsOutDir}:/output", "-e", "KARTOOS_HOST_OUT=$AbsOutDir", "-e", "KARTOOS_RUN_TIMESTAMP=$RunTimestamp")
+}
+
+$EnvFile = Join-Path $PSScriptRoot "api.env"
+if (Test-Path -LiteralPath $EnvFile) {
+    $DockerArgs += @("--env-file", $EnvFile)
+}
+
+$DockerArgs += $Image
+
+& docker @DockerArgs @ForwardArgs
+exit $LASTEXITCODE
