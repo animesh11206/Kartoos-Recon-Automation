@@ -333,7 +333,7 @@ if (-not $HasHelp) {
         exit 1
     }
 
-    $CreateScript = Join-Path (Join-Path $PSScriptRoot "output") "create_output.ps1"
+    $CreateScript = Join-Path (Join-Path $PSScriptRoot "output_creation") "create_output.ps1"
     if (-not (Test-Path -LiteralPath $CreateScript -PathType Leaf)) {
         [Console]::Error.WriteLine("Error: cant create output struct (missing $CreateScript)")
         exit 1

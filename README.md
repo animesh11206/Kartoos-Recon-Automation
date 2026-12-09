@@ -119,7 +119,7 @@ export KARTOOS_IMAGE="kartoos:dev"
 
 ### 3. Host launchers
 
-The repository includes Bash, PowerShell, and CMD launchers. They provide host-side output directory setup and mount the selected output directory into Docker. These wrappers also expect a matching helper under `output/create_output.*`; those helper files are not tracked in the current Git checkout. For a fresh clone, use the direct Docker command in [Quick start](#quick-start), or add the required helper files before using a host launcher.
+The repository includes Bash, PowerShell, and CMD launchers. They use the helpers under `output_creation/create_output.*` to prepare the selected host output directory, then mount it into Docker at `/output`.
 
 - **Linux / macOS / WSL**:
   ```bash

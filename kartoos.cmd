@@ -161,8 +161,8 @@ if errorlevel 1 (
 )
 del /q "%PROBE_FILE%" >nul 2>nul
 
-if not exist "%SCRIPT_DIR%output\create_output.cmd" (
-    echo Error: cant create output struct ^(missing "%SCRIPT_DIR%output\create_output.cmd"^)>&2
+if not exist "%SCRIPT_DIR%output_creation\create_output.cmd" (
+    echo Error: cant create output struct ^(missing "%SCRIPT_DIR%output_creation\create_output.cmd"^)>&2
     exit /b 1
 )
 
@@ -180,7 +180,7 @@ if defined CREATE_EXTRA if "%NO_VULN%"=="1" set "CREATE_EXTRA=%CREATE_EXTRA% --n
 if defined CREATE_EXTRA if "%NO_PORTSCAN%"=="1" set "CREATE_EXTRA=%CREATE_EXTRA% --no-portscan"
 if defined CREATE_EXTRA if "%NO_SCREENSHOTS%"=="1" set "CREATE_EXTRA=%CREATE_EXTRA% --no-screenshots"
 
-cmd /c ""%SCRIPT_DIR%output\create_output.cmd" "%ABS_OUT_DIR%" %CREATE_EXTRA%"
+cmd /c ""%SCRIPT_DIR%output_creation\create_output.cmd" "%ABS_OUT_DIR%" %CREATE_EXTRA%"
 if errorlevel 1 (
     echo Error: cant create output struct>&2
     exit /b 1

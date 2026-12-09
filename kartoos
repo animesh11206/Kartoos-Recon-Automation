@@ -329,7 +329,7 @@ if [[ "$has_help" -eq 0 ]]; then
   fi
   rm -f "$probe_file"
 
-  create_script="${SCRIPT_DIR}/output/create_output.sh"
+  create_script="${SCRIPT_DIR}/output_creation/create_output.sh"
   if [[ ! -f "$create_script" ]]; then
     printf 'Error: cant create output struct (missing %s)\n' "$create_script" >&2
     exit 1
