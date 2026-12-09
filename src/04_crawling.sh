@@ -299,7 +299,11 @@ _prepare_seeds() {
 
   # Include non-80/443 web ports discovered by Stage 3 nmap services even when Stage 1 found 80/443.
   local -a svc_sources=()
-  if [[ -d "${scans_dir}/hosts" ]]; then
+  if [[ "${KARTOOS_CONCURRENT_MODE:-0}" -eq 1 ]]; then
+    # The probing stage may still be writing per-host files. Its aggregate map
+    # is published atomically, so consume it only if it is already complete.
+    [[ -s "$services_map" ]] && svc_sources+=("$services_map")
+  elif [[ -d "${scans_dir}/hosts" ]]; then
     while IFS= read -r sf; do
       [[ -s "$sf" ]] && svc_sources+=("$sf")
     done < <(find "${scans_dir}/hosts" -mindepth 2 -maxdepth 2 -name 'services.txt' 2>/dev/null || true)

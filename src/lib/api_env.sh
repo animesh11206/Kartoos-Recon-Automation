@@ -341,8 +341,48 @@ _kartoos_restore_pause_tty() {
   KARTOOS_PAUSE_TTY_STATE=""
 }
 
-_kartoos_run_controlled() {
+_kartoos_run_controlled_inner() {
   local tty_state="" child_pid="" key="" rc=0 paused=0
+
+  # In orchestrated concurrent stages the parent owns the keyboard. Children
+  # watch a shared pause marker instead of racing to read /dev/tty themselves.
+  if [[ "${KARTOOS_CENTRAL_PAUSE:-0}" -eq 1 && -n "${KARTOOS_CTRL_DIR:-}" ]]; then
+    while :; do
+      if [[ -f "${KARTOOS_CTRL_DIR}/abort" || "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]]; then
+        return 130
+      fi
+      if [[ -f "${KARTOOS_CTRL_DIR}/pause" ]]; then
+        while [[ -f "${KARTOOS_CTRL_DIR}/pause" ]]; do
+          [[ -f "${KARTOOS_CTRL_DIR}/abort" || "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && return 130
+          sleep 0.2
+        done
+      fi
+      "$@" &
+      child_pid=$!
+      paused=0
+      while kill -0 "$child_pid" 2>/dev/null; do
+        if [[ -f "${KARTOOS_CTRL_DIR}/abort" || "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]]; then
+          kill -TERM "$child_pid" 2>/dev/null || true
+          wait "$child_pid" 2>/dev/null || true
+          return 130
+        fi
+        if [[ -f "${KARTOOS_CTRL_DIR}/pause" ]]; then
+          paused=1
+          kill -TERM "$child_pid" 2>/dev/null || true
+          wait "$child_pid" 2>/dev/null || true
+          while [[ -f "${KARTOOS_CTRL_DIR}/pause" ]]; do
+            [[ -f "${KARTOOS_CTRL_DIR}/abort" || "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && return 130
+            sleep 0.2
+          done
+          break
+        fi
+        sleep 0.1
+      done
+      (( paused )) && continue
+      if wait "$child_pid"; then rc=0; else rc=$?; fi
+      return "$rc"
+    done
+  fi
 
   if [[ ! -r /dev/tty ]] || ! command -v stty >/dev/null 2>&1; then
     "$@"
@@ -404,6 +444,47 @@ _kartoos_run_controlled() {
     if wait "$child_pid"; then rc=0; else rc=$?; fi
     _kartoos_restore_pause_tty
     return "$rc"
+  done
+}
+
+_kartoos_run_controlled() {
+  local slot_dir="" slots_dir="" rc=0 slot waiting_reported=0 active_tool="${KARTOOS_ACTIVE_TOOL:-command}"
+  local max_commands=3
+
+  # Each pipeline run shares one control directory across its stages. Claim
+  # one of three atomic directory slots before starting any external command.
+  if [[ -z "${KARTOOS_CTRL_DIR:-}" || ! -d "${KARTOOS_CTRL_DIR}" ]]; then
+    _kartoos_run_controlled_inner "$@"
+    return $?
+  fi
+  slots_dir="${KARTOOS_CTRL_DIR}/command-slots"
+  if ! mkdir -p "$slots_dir" 2>/dev/null; then
+    printf '[command-limit] unable to initialize the three-command semaphore\n' >&2
+    return 1
+  fi
+
+  while :; do
+    if [[ -f "${KARTOOS_CTRL_DIR}/abort" || "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]]; then
+      return 130
+    fi
+    for ((slot = 1; slot <= max_commands; slot++)); do
+      slot_dir="${slots_dir}/${slot}"
+      if mkdir "$slot_dir" 2>/dev/null; then
+        if (( waiting_reported )); then
+          _kartoos_ui_event running "$active_tool"
+        fi
+        printf '%s\n' "$$" > "${slot_dir}/owner" 2>/dev/null || true
+        if _kartoos_run_controlled_inner "$@"; then rc=0; else rc=$?; fi
+        rm -f "${slot_dir}/owner" 2>/dev/null || true
+        rmdir "$slot_dir" 2>/dev/null || true
+        return "$rc"
+      fi
+    done
+    if (( ! waiting_reported )); then
+      _kartoos_ui_event waiting "$active_tool" "waiting for one of 3 command slots"
+      waiting_reported=1
+    fi
+    sleep 0.1
   done
 }
 

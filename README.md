@@ -192,7 +192,7 @@ kartoos -h | --help
 | Subdomain Passive Timeout / Amass | 10m tools / 15m `amass` (20m hard cap) | 20m tools / 30m `amass` (35m hard cap) | 30m tools / 60m `amass` (65m hard cap) |
 | `crt.sh` Request Timeout | 600s per attempt (up to 4 retries; Cert Spotter fallback on failure or zero matching names) | 600s per attempt (up to 4 retries; Cert Spotter fallback on failure or zero matching names) | 600s per attempt (up to 4 retries; Cert Spotter fallback on failure or zero matching names) |
 | `dnsx` DNS Wordlist Bruteforce | Off | Off | **On** (up to `50,000` names; `60` DNS requests/sec; `1,800s` cap) |
-| `alterx` Permutations Cap | `25,000` (from top 100 subs; `12` DNS requests/sec) | `50,000` (`25` DNS requests/sec) | `100,000` (`50` DNS requests/sec) |
+| `alterx` Permutations Cap / Timeouts | `25,000` (top 100 subs; `12` DNS req/sec; 10m generation / 40m resolution) | `50,000` (`25` DNS req/sec; 20m generation / 40m resolution) | `100,000` (`50` DNS req/sec; 30m generation / 45m resolution) |
 | `cloud_enum` | `-qs -t 10` (`180s` cap) | `-t 15` (`300s` cap) | `-t 20` (`600s` cap) |
 | `naabu` / `nmap` | `-tp 100` / `-sV` (`15` probes/sec) | `-tp 1000` / `-sV` (`30` probes/sec) | `-tp full` / `-sV -sC` (`60` probes/sec) |
 | `katana` Crawl Depth, Targets & JS Limit | `-d 3`, `30` targets, `2m` / up to `100` JS files | `-d 4`, `100` targets, `4m` / up to `300` JS files | `-d 5`, `250` targets, `6m` / up to `800` JS files |
@@ -207,7 +207,7 @@ kartoos -h | --help
 
 Cert Spotter fallback results cover unexpired certificate issuances. Without `CERTSPOTTER_API_KEY`, Kartoos uses one result page; with a key, it follows pagination for up to 20 pages.
 
-With `--low-bandwidth`, DNS wordlist brute force is capped at `3` DNS requests/sec, at most `5,000` names, and `60m`; AlterX resolution is capped at `3` DNS requests/sec. DNS checks are capped at `8` requests/sec, FFUF at `2` requests/sec, and Nuclei at `3` requests/sec. x8 and Kiterunner keep one request stream / connection at a time and use each tool's default pacing, without an added delay. Passive tools get up to `45m`, Amass `75m` (`80m` hard cap), and crt.sh `900s` per attempt. These longer time limits let low-rate scans finish their smaller, deliberately paced workloads.
+With `--low-bandwidth`, DNS wordlist brute force is capped at `3` DNS requests/sec, at most `5,000` names, and `60m`; AlterX gets `45m` for generation and `60m` for DNS resolution at `3` requests/sec. DNS checks are capped at `8` requests/sec, FFUF at `2` requests/sec, and Nuclei at `3` requests/sec. x8 and Kiterunner keep one request stream / connection at a time and use each tool's default pacing, without an added delay. Passive tools get up to `45m`, Amass `75m` (`80m` hard cap), and crt.sh `900s` per attempt. These longer time limits let low-rate scans finish their smaller, deliberately paced workloads.
 
 ### Examples
 

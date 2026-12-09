@@ -109,7 +109,7 @@ _parse_gnmap_services() {
         }
       }
     }
-  ' "${gnmap_glob[@]}" | sort -u > "$services_map" || true
+  ' "${gnmap_glob[@]}" | sort -u > "${services_map}.tmp" && mv -f "${services_map}.tmp" "$services_map" || true
 }
 
 _run_port_and_service_scan() {

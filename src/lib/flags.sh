@@ -90,6 +90,15 @@ KARTOOS_TOOL_INTERRUPTED=0
 KARTOOS_ACTIVE_TOOL=""
 KARTOOS_LAST_SIGINT_MS=0
 KARTOOS_CTRL_OWNER=0
+KARTOOS_CURRENT_STAGE="${KARTOOS_CURRENT_STAGE:-unknown}"
+
+_kartoos_ui_event() {
+  [[ -n "${KARTOOS_UI_EVENTS_FILE:-}" ]] || return 0
+  local state="$1" name="$2" detail="${3:-}"
+  detail="${detail//$'\t'/ }"
+  detail="${detail//$'\n'/ }"
+  printf '%s\t%s\t%s\t%s\n' "$KARTOOS_CURRENT_STAGE" "$name" "$state" "$detail" >> "$KARTOOS_UI_EVENTS_FILE" 2>/dev/null || true
+}
 
 kartoos_cleanup_ctrl() {
   if [[ "${KARTOOS_CTRL_OWNER:-0}" -eq 1 && -n "${KARTOOS_CTRL_DIR:-}" && -d "${KARTOOS_CTRL_DIR}" ]]; then
@@ -164,6 +173,8 @@ kartoos_log() {
 kartoos_ui_module_start() {
   local module_name="$1"
   local detail="${2:-}"
+  _kartoos_ui_event running "$module_name" "$detail"
+  [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && return 0
   if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
     printf '\n'
     KARTOOS_UI_TOOL_LIVE=0
@@ -187,6 +198,8 @@ kartoos_ui_module_start() {
 kartoos_ui_module_done() {
   local module_name="$1"
   local detail="${2:-}"
+  _kartoos_ui_event completed "$module_name" "$detail"
+  [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && return 0
   if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
     printf '\n'
     KARTOOS_UI_TOOL_LIVE=0
@@ -210,6 +223,8 @@ kartoos_ui_module_done() {
 
 kartoos_ui_module_fail() {
   local module_name="$1"
+  _kartoos_ui_event error "$module_name"
+  [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && return 0
   if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
     printf '\n'
     KARTOOS_UI_TOOL_LIVE=0
@@ -229,6 +244,8 @@ kartoos_ui_module_fail() {
 
 kartoos_ui_module_skip() {
   local module_name="$1"
+  _kartoos_ui_event skipped "$module_name"
+  [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && return 0
   if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
     printf '\n'
     KARTOOS_UI_TOOL_LIVE=0
@@ -252,6 +269,13 @@ _kartoos_ui_finish_tool_line() {
 
 kartoos_ui_tool_start() {
   local tool="$1"
+  _kartoos_ui_event running "$tool"
+  [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && {
+    KARTOOS_TOOL_INTERRUPTED=0
+    KARTOOS_ACTIVE_TOOL="$tool"
+    KARTOOS_UI_TOOL_START_MS="$(_kartoos_now_ms)"
+    return 0
+  }
   KARTOOS_TOOL_INTERRUPTED=0
   KARTOOS_ACTIVE_TOOL="$tool"
   KARTOOS_UI_TOOL_START_MS="$(_kartoos_now_ms)"
@@ -272,6 +296,11 @@ kartoos_ui_tool_start() {
 kartoos_ui_tool_done() {
   local tool="$1"
   local detail="${2:-done}"
+  _kartoos_ui_event completed "$tool" "$detail"
+  [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && {
+    KARTOOS_ACTIVE_TOOL=""; KARTOOS_TOOL_INTERRUPTED=0; KARTOOS_UI_TOOL_START_MS=""
+    return 0
+  }
   KARTOOS_ACTIVE_TOOL=""
   KARTOOS_TOOL_INTERRUPTED=0
   local elapsed=""
@@ -291,6 +320,11 @@ kartoos_ui_tool_done() {
 kartoos_ui_tool_timeout() {
   local tool="$1"
   local detail="${2:-time limit reached}"
+  _kartoos_ui_event timeout "$tool" "$detail"
+  [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && {
+    KARTOOS_ACTIVE_TOOL=""; KARTOOS_TOOL_INTERRUPTED=0; KARTOOS_UI_TOOL_START_MS=""
+    return 0
+  }
   KARTOOS_ACTIVE_TOOL=""
   KARTOOS_TOOL_INTERRUPTED=0
   local elapsed=""
@@ -309,6 +343,11 @@ kartoos_ui_tool_timeout() {
 
 kartoos_ui_tool_fail() {
   local tool="$1"
+  _kartoos_ui_event error "$tool"
+  [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && {
+    KARTOOS_ACTIVE_TOOL=""; KARTOOS_TOOL_INTERRUPTED=0; KARTOOS_UI_TOOL_START_MS=""
+    return 0
+  }
   KARTOOS_ACTIVE_TOOL=""
   KARTOOS_TOOL_INTERRUPTED=0
   local elapsed=""
@@ -328,6 +367,11 @@ kartoos_ui_tool_fail() {
 kartoos_ui_tool_skip() {
   local tool="$1"
   local detail="${2:-}"
+  _kartoos_ui_event skipped "$tool" "$detail"
+  [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && {
+    KARTOOS_ACTIVE_TOOL=""; KARTOOS_TOOL_INTERRUPTED=0; KARTOOS_UI_TOOL_START_MS=""
+    return 0
+  }
   KARTOOS_ACTIVE_TOOL=""
   KARTOOS_TOOL_INTERRUPTED=0
   KARTOOS_UI_TOOL_START_MS=""
