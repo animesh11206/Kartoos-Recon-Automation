@@ -4,6 +4,36 @@
 
 > **Authorization Notice:** Only run Kartoos against domains and assets for which you have explicit permission to test.
 
+Kartoos turns a collection of standalone tools into one repeatable workflow. It discovers an authorized target's public attack surface, verifies web endpoints, and stores results in consolidated and per-host files so you can review what each stage found.
+
+### Pipeline at a glance
+
+```mermaid
+flowchart LR
+    A[Target validation] --> B[01 Discovery]
+    B --> C[02 Infrastructure]
+    C --> D[03 Ports and services]
+    D --> E[04 Crawling and content discovery]
+    E --> F[05 HTTP verification]
+    F --> G[06 Screenshots]
+    G --> H[07 Vulnerability checks]
+```
+
+The scan profile controls how much work each stage performs. `--quick` reduces scan breadth and timeouts; the default profile balances coverage and runtime; `--deep` enables heavier enumeration and checks. Stages that can generate more traffic can also be skipped with flags such as `--no-portscan`, `--no-screenshots`, and `--no-vuln`.
+
+### Table of contents
+
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Prerequisites](#prerequisites)
+- [Installation](#installation)
+- [API configuration](#api-configuration-api-env)
+- [Usage and scan profiles](#usage)
+- [Output structure](#output-directory-structure)
+- [Security and responsible use](#security-and-responsible-use)
+- [Project layout](#project-layout)
+- [Known limitations](#known-limitations)
+
 ---
 
 ## Features
@@ -27,6 +57,33 @@
 
 ---
 
+## Quick start
+
+Build the image once, then run the orchestrator in Docker. Replace `example.com` with a domain you are authorized to assess.
+
+```bash
+git clone https://github.com/animesh11206/Kartoos-Recon-Automation.git
+cd Kartoos-Recon-Automation
+docker build -t kartoos:latest .
+mkdir -p runs
+docker run --rm -it \
+  -v "$PWD/runs:/output" \
+  kartoos:latest example.com --quick --no-portscan --no-screenshots --no-vuln
+```
+
+The run is saved under `runs/<target>/<UTC timestamp>/`. This quick-start command skips port scanning, screenshots, and vulnerability checks; remove those skip flags only when they are appropriate for your authorized assessment. Add `--env-file api.env` to the `docker run` command if you have configured optional provider credentials.
+
+For Windows PowerShell, the equivalent volume mount is:
+
+```powershell
+New-Item -ItemType Directory -Force runs | Out-Null
+docker run --rm -it `
+  -v "${PWD}/runs:/output" `
+  kartoos:latest example.com --quick --no-portscan --no-screenshots --no-vuln
+```
+
+---
+
 ## Prerequisites
 
 - **Docker** (Docker Engine on Linux/WSL or Docker Desktop on Windows/macOS)
@@ -38,10 +95,11 @@
 
 ## Installation
 
-### 1. Clone or Download the Repository
+### 1. Clone the Repository
 
-```bash
-cd "Kartoos (Recon pipeline)"
+```shell
+git clone https://github.com/animesh11206/Kartoos-Recon-Automation.git
+cd Kartoos-Recon-Automation
 ```
 
 ### 2. Build the Docker Image
@@ -58,15 +116,13 @@ To use a custom image tag at runtime, export `KARTOOS_IMAGE` before invoking a l
 export KARTOOS_IMAGE="kartoos:dev"
 ```
 
-### 3. Prepare the Host Wrapper
+### 3. Host launchers
+
+The repository includes Bash, PowerShell, and CMD launchers. They provide host-side output directory setup and mount the selected output directory into Docker. These wrappers also expect a matching helper under `output/create_output.*`; those helper files are not tracked in the current Git checkout. For a fresh clone, use the direct Docker command in [Quick start](#quick-start), or add the required helper files before using a host launcher.
 
 - **Linux / macOS / WSL**:
   ```bash
-  chmod +x kartoos output/create_output.sh
-  ```
-  *(Optional)* Add the repository directory to your `PATH` or create a symlink:
-  ```bash
-  sudo ln -sf "$(pwd)/kartoos" /usr/local/bin/kartoos
+  chmod +x kartoos
   ```
 - **Windows (PowerShell)**:
   ```powershell
@@ -281,3 +337,28 @@ Every run creates `<output_dir>/<target>/<YYYY-MM-DD_HH-MM-SS>/` with consolidat
     │       └── vulnerabilities.txt           # Severity-sorted findings for this host
     └── logs/                                 # nuclei.jsonl, nikto.json, subzy.json, interactsh.*
 ```
+
+## Security and responsible use
+
+- Run scans only with explicit authorization and within the agreed scope.
+- Port scans, crawling, fuzzing, and vulnerability checks can create noticeable traffic. Select a profile and skip flags that fit the engagement rules.
+- API credentials are optional. Keep `api.env` local, never commit real credentials, and rotate a key if it is exposed.
+- Treat scan results, screenshots, and JavaScript secret findings as sensitive assessment data. Store and share them only with authorized people.
+
+## Project layout
+
+| Path | Purpose |
+|---|---|
+| `src/orchestrator.sh` | Parses options and runs the stages in order |
+| `src/01_discovery.sh` – `src/07_vuln.sh` | Stage implementations |
+| `src/lib/flags.sh` | Shared target validation, flags, output setup, and terminal UI |
+| `src/lib/api_env.sh` | API environment handling and temporary config lifecycle |
+| `src/lib/render_api_configs.py` | Writes provider-specific temporary tool configs |
+| `wordlists/` | Wordlists and DNS resolvers used by discovery and content checks |
+| `Dockerfile` | Builds the container image and installs the toolchain |
+
+## Known limitations
+
+- Tool versions are currently installed from moving tags such as `@latest` and `@master`; rebuilding later can produce a different toolchain. Pin versions for repeatable builds.
+- External services, rate limits, network conditions, and optional API keys affect coverage. A successful pipeline run is not proof that a target is secure or that every issue was found.
+- The pipeline records tool and stage errors and continues where possible, so review `run.log` and each stage's `logs/` directory when interpreting incomplete results.
