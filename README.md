@@ -188,9 +188,10 @@ kartoos -h | --help
 
 | Capability | `--quick` | `standard` *(default)* | `--deep` |
 |---|---|---|---|
-| Subdomain Passive Timeout / Amass | 60s tools / 2m `amass` | 180s tools / 5m `amass` | 300s tools / 10m `amass` |
-| `shuffledns` Bruteforce (`2,171,687` words) | Off | Off | **On** (`900s` cap) |
-| `alterx` Permutations Cap | `25,000` (from top 100 subs) | `150,000` | Unlimited (`600s` `dnsx` cap) |
+| Subdomain Passive Timeout / Amass | 10m tools / 15m `amass` | 20m tools / 30m `amass` | 30m tools / 60m `amass` |
+| `crt.sh` Request Timeout | 600s per attempt (up to 3 attempts) | 600s per attempt (up to 3 attempts) | 600s per attempt (up to 3 attempts) |
+| `shuffledns` Bruteforce (`2,171,687` words) | Off | Off | **On** (`1,800s` cap) |
+| `alterx` Permutations Cap | `25,000` (from top 100 subs; `300s`) | `150,000` (`600s`) | Unlimited (`900s`, then `1,800s` `dnsx` cap) |
 | `cloud_enum` | `-qs -t 10` (`180s` cap) | `-t 15` (`300s` cap) | `-t 20` (`600s` cap) |
 | `naabu` / `nmap` | `-tp 100` / `-sV` | `-tp 1000` / `-sV` | `-tp full` / `-sV -sC` |
 | `katana` Crawl Depth, Targets & JS Limit | `-d 3`, `30` targets, `2m` / up to `100` JS files | `-d 4`, `100` targets, `4m` / up to `300` JS files | `-d 5`, `250` targets, `6m` / up to `800` JS files |
@@ -202,6 +203,8 @@ kartoos -h | --help
 | `nuclei` Templates & Severities | Exposures/Misconfig/Panels/Takeovers/Logins (`critical,high,medium`, `-ni`) | `http`, `ssl`, `dns` (`critical`..`low`, `-etags dos,fuzz`, `-ni`) | All templates (`critical`..`info`, `-etags dos`, OAST on) |
 | `nikto` & `subzy` | Skipped | Enabled (`5` Nikto hosts) | Enabled (`15` Nikto hosts) |
 | `interactsh-client` (OAST) | Skipped | Skipped | **Enabled** |
+
+With `--low-bandwidth`, passive tools get up to `45m`, Amass `75m`, crt.sh `900s` per attempt, shuffledns `60m`, AlterX `20m`, and DNSx/HTTPX checks `45m` each. These longer caps allow for the lower request rates used by that option.
 
 ### Examples
 

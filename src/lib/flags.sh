@@ -288,6 +288,25 @@ kartoos_ui_tool_done() {
   _kartoos_ui_finish_tool_line "$KARTOOS_CLR_GREEN" "$text"
 }
 
+kartoos_ui_tool_timeout() {
+  local tool="$1"
+  local detail="${2:-time limit reached}"
+  KARTOOS_ACTIVE_TOOL=""
+  KARTOOS_TOOL_INTERRUPTED=0
+  local elapsed=""
+  if [[ -n "${KARTOOS_UI_TOOL_START_MS:-}" ]]; then
+    elapsed="$(_kartoos_format_duration "$KARTOOS_UI_TOOL_START_MS")"
+    KARTOOS_UI_TOOL_START_MS=""
+  fi
+  local msg="timed out (${detail})"
+  if [[ -n "$elapsed" ]]; then
+    msg="${msg} (${elapsed})"
+  fi
+  local text
+  printf -v text '  [~] %-18s %s' "$tool" "$msg"
+  _kartoos_ui_finish_tool_line "$KARTOOS_CLR_YELLOW" "$text"
+}
+
 kartoos_ui_tool_fail() {
   local tool="$1"
   KARTOOS_ACTIVE_TOOL=""
