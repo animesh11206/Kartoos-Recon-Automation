@@ -258,7 +258,7 @@ kartoos_ui_tool_start() {
   local clock_now
   clock_now="$(_kartoos_clock)"
   local text
-  printf -v text '  [~] %-18s looking... (%s)' "$tool" "$clock_now"
+  printf -v text '  [~] %-18s looking... (%s) | Ctrl+P: pause' "$tool" "$clock_now"
   if [[ -t 1 ]]; then
     printf '%s%s%s' "$KARTOOS_CLR_CYAN" "$text" "$KARTOOS_CLR_RESET"
     KARTOOS_UI_TOOL_LIVE=1

@@ -39,7 +39,7 @@ The scan profile controls how much work each stage performs. `--quick` reduces s
 ## Features
 
 - **7-Stage Modular Pipeline (`01` → `07`)**
-  1. **`01_discovery` — Subdomain Discovery**: Aggregates passive sources (`subfinder`, `assetfinder`, `chaos`, `github-subdomains`, `crt.sh`, `amass`), adds `shuffledns` (`massdns`) wordlist brute-forcing in `--deep` mode, generates DNS permutations (`alterx` + `dnsx`), and verifies live DNS (`dnsx`) and HTTP/HTTPS hosts (`httpx`).
+  1. **`01_discovery` — Subdomain Discovery**: Aggregates passive sources (`subfinder`, `assetfinder`, `chaos`, `github-subdomains`, `crt.sh`, `amass`), performs rate-limited DNS wordlist brute-forcing with `dnsx` in `--deep` mode, generates DNS permutations (`alterx` + `dnsx`), and verifies live DNS (`dnsx`) and HTTP/HTTPS hosts (`httpx`).
   2. **`02_infrastructure` — Infrastructure & Cloud Mapping**: Maps subdomains to IPv4/IPv6 addresses, CNAMEs, and CDNs (`dnsx`), resolves ASNs and IP CIDR ranges (`asnmap`), and hunts public cloud assets (`cloud_enum`).
   3. **`03_probing` — Port & Service Scanning**: Performs fast port discovery with `naabu` followed by targeted `nmap` service/version detection (`-sV`, plus `-sC` in `--deep`), partitioned into per-host folders (`hosts/<host>/`). Skippable via `--no-portscan`.
   4. **`04_crawling` — URL Harvesting, JavaScript & Secrets, VHosts, Parameters & APIs**:
@@ -191,21 +191,21 @@ kartoos -h | --help
 |---|---|---|---|
 | Subdomain Passive Timeout / Amass | 10m tools / 15m `amass` (20m hard cap) | 20m tools / 30m `amass` (35m hard cap) | 30m tools / 60m `amass` (65m hard cap) |
 | `crt.sh` Request Timeout | 600s per attempt (up to 3 attempts) | 600s per attempt (up to 3 attempts) | 600s per attempt (up to 3 attempts) |
-| `shuffledns` Bruteforce (`2,171,687` words) | Off | Off | **On** (`1,800s` cap) |
-| `alterx` Permutations Cap | `25,000` (from top 100 subs; `300s`) | `150,000` (`600s`) | Unlimited (`900s`, then `1,800s` `dnsx` cap) |
+| `dnsx` DNS Wordlist Bruteforce | Off | Off | **On** (up to `50,000` names; `60` DNS requests/sec; `1,800s` cap) |
+| `alterx` Permutations Cap | `25,000` (from top 100 subs; `12` DNS requests/sec) | `50,000` (`25` DNS requests/sec) | `100,000` (`50` DNS requests/sec) |
 | `cloud_enum` | `-qs -t 10` (`180s` cap) | `-t 15` (`300s` cap) | `-t 20` (`600s` cap) |
-| `naabu` / `nmap` | `-tp 100` / `-sV` | `-tp 1000` / `-sV` | `-tp full` / `-sV -sC` |
+| `naabu` / `nmap` | `-tp 100` / `-sV` (`15` probes/sec) | `-tp 1000` / `-sV` (`30` probes/sec) | `-tp full` / `-sV -sC` (`60` probes/sec) |
 | `katana` Crawl Depth, Targets & JS Limit | `-d 3`, `30` targets, `2m` / up to `100` JS files | `-d 4`, `100` targets, `4m` / up to `300` JS files | `-d 5`, `250` targets, `6m` / up to `800` JS files |
-| `ffuf` VHosts (`110,000` words) | Top `500` words (`3` origins) | Full wordlist (`8` origins) | Full wordlist (`20` origins) |
-| `x8` Hidden Params (`52,322` words) | Top `500` words (`5` URLs) | Full wordlist (`20` URLs) | Full wordlist (`50` URLs) |
-| `kr` Kiterunner API Routes | Top `150` schemas (`5` hosts) | Full `.kite` (`15` hosts) | Full `.kite` (`40` routes / `25` parallel hosts) |
+| `ffuf` VHosts (`110,000` words) | Top `500` words (`3` origins; `3` req/sec) | Full wordlist (`8` origins; `5` req/sec) | Full wordlist (`20` origins; `10` req/sec) |
+| `x8` Hidden Params (`52,322` words) | Top `500` words (`5` URLs; one request at a time, default pacing) | Full wordlist (`20` URLs; one request at a time, default pacing) | Full wordlist (`50` URLs; one request at a time, default pacing) |
+| `kr` Kiterunner API Routes | Top `150` schemas (`5` hosts; one connection / host, default pacing) | Full `.kite` (`15` hosts; one connection / host, default pacing) | Full `.kite` (`40` routes; one connection / host, default pacing) |
 | `httpx` Post-Crawl Verification | Up to `2,000` targets | Up to `10,000` targets | Up to `50,000` targets |
 | `gowitness` Screenshot Cap | Up to `25` targets | Up to `75` targets | Up to `200` targets |
-| `nuclei` Templates & Severities | Exposures/Misconfig/Panels/Takeovers/Logins (`critical,high,medium`, `-ni`) | `http`, `ssl`, `dns` (`critical`..`low`, `-etags dos,fuzz`, `-ni`) | All templates (`critical`..`info`, `-etags dos`, OAST on) |
+| `nuclei` Templates & Severity (rate cap) | Exposures/Misconfig/Panels/Takeovers/Logins (`critical,high,medium`, `15` req/sec, `-ni`) | `http`, `ssl`, `dns` (`critical`..`low`, `25` req/sec, `-etags dos,fuzz`, `-ni`) | All templates (`critical`..`info`, `40` req/sec, `-etags dos`, OAST on) |
 | `nikto` & `subzy` | Skipped | Enabled (`5` Nikto hosts) | Enabled (`15` Nikto hosts) |
 | `interactsh-client` (OAST) | Skipped | Skipped | **Enabled** |
 
-With `--low-bandwidth`, passive tools get up to `45m`, Amass `75m` (`80m` hard cap), crt.sh `900s` per attempt, shuffledns `60m`, AlterX `20m`, and DNSx/HTTPX checks `45m` each. Amass gets a five-minute shutdown grace after its own timeout. These longer caps allow for the lower request rates used by that option.
+With `--low-bandwidth`, DNS wordlist brute force is capped at `3` DNS requests/sec, at most `5,000` names, and `60m`; AlterX resolution is capped at `3` DNS requests/sec. DNS checks are capped at `8` requests/sec, FFUF at `2` requests/sec, and Nuclei at `3` requests/sec. x8 and Kiterunner keep one request stream / connection at a time and use each tool's default pacing, without an added delay. Passive tools get up to `45m`, Amass `75m` (`80m` hard cap), and crt.sh `900s` per attempt. These longer time limits let low-rate scans finish their smaller, deliberately paced workloads.
 
 ### Examples
 
@@ -266,7 +266,7 @@ Every run creates `<output_dir>/<target>/<YYYY-MM-DD_HH-MM-SS>/` with consolidat
 │   │   ├── all_subdomains.txt                # Deduplicated passive + brute + permuted subdomains
 │   │   ├── alive_subdomains_dns.txt          # Wildcard-filtered DNS-resolving subdomains
 │   │   ├── alive_subdomains_http.txt         # Hostnames responding to HTTP/HTTPS
-│   │   └── logs/                             # subfinder, assetfinder, chaos, github, crtsh, amass, shuffledns, alterx, dnsx, httpx raw outputs
+│   │   └── logs/                             # subfinder, assetfinder, chaos, github, crtsh, amass, dnsx brute force, alterx, dnsx, httpx raw outputs
 │   ├── 02-infrastructure/
 │   │   ├── ips.txt                           # Unified deduplicated IPv4 + IPv6 addresses
 │   │   ├── subdomain_ip_map.txt              # subdomain -> IPs [cname: ...] [cdn: ...]

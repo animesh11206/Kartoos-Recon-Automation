@@ -64,7 +64,7 @@ _seed_ips_if_missing() {
 
   local dx_rc=0
   KARTOOS_TOOL_TIMEOUT=180 kartoos_run_tool dnsx -l "$seed_hosts" -a -aaaa -cname -cdn -resp -j \
-    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t 100 -o "$dnsx_jsonl" >/dev/null 2>&1 || dx_rc=$?
+    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t 5 -rl 10 -o "$dnsx_jsonl" >/dev/null 2>&1 || dx_rc=$?
   if [[ "$dx_rc" -eq 0 || "$dx_rc" -eq 124 ]] && [[ -s "$dnsx_jsonl" ]]; then
       {
         (jq -r '.a[]? // empty' "$dnsx_jsonl" 2>/dev/null || true) | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || true
@@ -133,32 +133,32 @@ _run_port_and_service_scan() {
   fi
 
   local naabu_timeout=360
-  local naabu_rate=200
+  local naabu_rate=25
   local -a naabu_mode_args=(-tp 1000)
   local -a nmap_mode_args=(-sV --version-intensity 5 --host-timeout 4m)
   case "$KARTOOS_MODE" in
     quick)
       naabu_timeout=180
-      naabu_rate=100
+      naabu_rate=15
       naabu_mode_args=(-tp 100)
       nmap_mode_args=(-sV --version-intensity 2 --host-timeout 2m)
       ;;
     standard)
       naabu_timeout=360
-      naabu_rate=200
+      naabu_rate=30
       naabu_mode_args=(-tp 1000)
       nmap_mode_args=(-sV --version-intensity 5 --host-timeout 4m)
       ;;
     deep)
       naabu_timeout=720
-      naabu_rate=300
+      naabu_rate=60
       naabu_mode_args=(-tp full)
       nmap_mode_args=(-sV -sC --version-intensity 7 --host-timeout 8m)
       ;;
   esac
 
   if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
-    naabu_rate=25
+    naabu_rate=8
   fi
 
   local naabu_ok=1

@@ -171,13 +171,13 @@ max_vhost_origins=8
 max_x8_urls=20
 max_kr_hosts=15
 max_gql_leads=10
-ffuf_threads=20
-ffuf_rate=10
+ffuf_threads=5
+ffuf_rate=5
 ffuf_vhost_maxtime=420
-x8_conc=3
+x8_conc=1
 x8_per_url_timeout=90
-kr_conn=15
-kr_hosts=8
+kr_conn=1
+kr_hosts=1
 kr_timeout=600
 
 case "$KARTOOS_MODE" in
@@ -197,13 +197,13 @@ case "$KARTOOS_MODE" in
     max_x8_urls=5
     max_kr_hosts=5
     max_gql_leads=5
-    ffuf_threads=10
-    ffuf_rate=5
+    ffuf_threads=2
+    ffuf_rate=3
     ffuf_vhost_maxtime=90
-    x8_conc=2
+    x8_conc=1
     x8_per_url_timeout=45
-    kr_conn=10
-    kr_hosts=5
+    kr_conn=1
+    kr_hosts=1
     kr_timeout=120
     ;;
   standard)
@@ -222,13 +222,13 @@ case "$KARTOOS_MODE" in
     max_x8_urls=20
     max_kr_hosts=15
     max_gql_leads=10
-    ffuf_threads=20
-    ffuf_rate=10
+    ffuf_threads=5
+    ffuf_rate=5
     ffuf_vhost_maxtime=420
-    x8_conc=3
+    x8_conc=1
     x8_per_url_timeout=90
-    kr_conn=15
-    kr_hosts=15
+    kr_conn=1
+    kr_hosts=1
     kr_timeout=600
     ;;
   deep)
@@ -247,13 +247,13 @@ case "$KARTOOS_MODE" in
     max_x8_urls=50
     max_kr_hosts=40
     max_gql_leads=20
-    ffuf_threads=30
-    ffuf_rate=20
+    ffuf_threads=8
+    ffuf_rate=10
     ffuf_vhost_maxtime=600
-    x8_conc=4
+    x8_conc=1
     x8_per_url_timeout=120
-    kr_conn=20
-    kr_hosts=12
+    kr_conn=1
+    kr_hosts=1
     kr_timeout=900
     ;;
 esac
@@ -268,11 +268,11 @@ if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   katana_args=(-d 2 -jc -kf robotstxt -fsu -mdp 50 -ob -or -ef "$katana_ext_filter" -j -c 2 -p 2 -rl 5 -timeout 5 -retry 0 -ct 90s)
   katana_hard_timeout=120
   gau_args=(--subs --providers wayback,otx,urlscan --threads 2 --timeout 8 --retries 1 --blacklist "$gau_blacklist")
-  ffuf_threads=2
+  ffuf_threads=1
   ffuf_rate=2
   x8_conc=1
-  kr_conn=3
-  kr_hosts=2
+  kr_conn=1
+  kr_hosts=1
   kr_timeout=120
 fi
 

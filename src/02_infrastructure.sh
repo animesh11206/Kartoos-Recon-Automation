@@ -43,15 +43,17 @@ cloud_count=0
 
 cloud_timeout=300
 dnsx_threads=40
+dnsx_rate=40
 case "$KARTOOS_MODE" in
-  quick)    cloud_timeout=180; dnsx_threads=25 ;;
-  standard) cloud_timeout=300; dnsx_threads=40 ;;
-  deep)     cloud_timeout=600; dnsx_threads=60 ;;
+  quick)    cloud_timeout=180; dnsx_threads=10; dnsx_rate=25 ;;
+  standard) cloud_timeout=300; dnsx_threads=15; dnsx_rate=50 ;;
+  deep)     cloud_timeout=600; dnsx_threads=20; dnsx_rate=60 ;;
 esac
 
 if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   cloud_timeout=180
-  dnsx_threads=10
+  dnsx_threads=3
+  dnsx_rate=8
 fi
 
 stage_tmp="$(mktemp -d)"
@@ -78,7 +80,7 @@ _run_ip_mapping() {
   local dx_rc=0
   kartoos_ui_tool_start "dnsx"
   KARTOOS_TOOL_TIMEOUT=240 kartoos_run_tool dnsx -l "$dns_input" -a -aaaa -cname -cdn -resp -j \
-    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t "$dnsx_threads" -o "$dnsx_jsonl" >/dev/null 2>&1 || dx_rc=$?
+    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t "$dnsx_threads" -rl "$dnsx_rate" -o "$dnsx_jsonl" >/dev/null 2>&1 || dx_rc=$?
   if kartoos_tool_was_interrupted "$dx_rc"; then
     : > "$dnsx_jsonl"
     : > "$ips_file"

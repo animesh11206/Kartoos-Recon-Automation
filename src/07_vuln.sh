@@ -94,7 +94,7 @@ subzy_targets="${stage_tmp}/subzy_targets.txt"
 # Mode calibration
 nuclei_timeout=600
 nuclei_conc=15
-nuclei_rate_limit=50
+nuclei_rate_limit=20
 nuclei_req_timeout=10
 nuclei_retries=1
 nuclei_max_extra_urls=30
@@ -109,7 +109,7 @@ case "$KARTOOS_MODE" in
   quick)
     nuclei_timeout=300
     nuclei_conc=10
-    nuclei_rate_limit=25
+    nuclei_rate_limit=15
     nuclei_req_timeout=8
     nuclei_retries=1
     nuclei_max_extra_urls=0
@@ -117,7 +117,7 @@ case "$KARTOOS_MODE" in
   standard)
     nuclei_timeout=600
     nuclei_conc=15
-    nuclei_rate_limit=50
+    nuclei_rate_limit=25
     nuclei_req_timeout=10
     nuclei_retries=1
     nuclei_max_extra_urls=30
@@ -131,7 +131,7 @@ case "$KARTOOS_MODE" in
   deep)
     nuclei_timeout=1200
     nuclei_conc=25
-    nuclei_rate_limit=100
+    nuclei_rate_limit=40
     nuclei_req_timeout=12
     nuclei_retries=2
     nuclei_max_extra_urls=100
@@ -147,7 +147,7 @@ esac
 if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   nuclei_timeout=600
   nuclei_conc=3
-  nuclei_rate_limit=5
+  nuclei_rate_limit=3
   nuclei_req_timeout=8
   nuclei_retries=0
   nuclei_max_extra_urls=5

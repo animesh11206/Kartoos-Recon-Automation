@@ -37,9 +37,13 @@ alterx_max_subs=0
 alterx_max_perms=150000
 alterx_timeout=600
 alterx_dnsx_timeout=1200
-shuffledns_timeout=1800
+alterx_dnsx_rate=20
+dns_bruteforce_timeout=1800
+dns_bruteforce_rate=20
+dns_bruteforce_word_limit=25000
 dnsx_alive_timeout=1200
-dnsx_threads=40
+dnsx_threads=10
+dnsx_rate=30
 httpx_alive_timeout=1200
 httpx_alive_rate=15
 
@@ -52,8 +56,13 @@ case "$KARTOOS_MODE" in
     alterx_max_subs=100
     alterx_max_perms=25000
     alterx_dnsx_timeout=600
+    alterx_dnsx_rate=12
+    dns_bruteforce_timeout=600
+    dns_bruteforce_rate=10
+    dns_bruteforce_word_limit=10000
     dnsx_alive_timeout=600
-    dnsx_threads=25
+    dnsx_threads=8
+    dnsx_rate=20
     httpx_alive_timeout=600
     httpx_alive_rate=10
     ;;
@@ -63,10 +72,15 @@ case "$KARTOOS_MODE" in
     amass_dns_queries=50
     alterx_timeout=600
     alterx_max_subs=0
-    alterx_max_perms=150000
+    alterx_max_perms=50000
     alterx_dnsx_timeout=1200
+    alterx_dnsx_rate=25
+    dns_bruteforce_timeout=1200
+    dns_bruteforce_rate=25
+    dns_bruteforce_word_limit=25000
     dnsx_alive_timeout=1200
-    dnsx_threads=40
+    dnsx_threads=10
+    dnsx_rate=40
     httpx_alive_timeout=1200
     httpx_alive_rate=15
     ;;
@@ -76,11 +90,15 @@ case "$KARTOOS_MODE" in
     amass_dns_queries=75
     alterx_timeout=900
     alterx_max_subs=0
-    alterx_max_perms=0
+    alterx_max_perms=100000
     alterx_dnsx_timeout=1800
-    shuffledns_timeout=1800
+    alterx_dnsx_rate=50
+    dns_bruteforce_timeout=1800
+    dns_bruteforce_rate=60
+    dns_bruteforce_word_limit=50000
     dnsx_alive_timeout=1800
-    dnsx_threads=60
+    dnsx_threads=15
+    dnsx_rate=60
     httpx_alive_timeout=1800
     httpx_alive_rate=20
     ;;
@@ -95,9 +113,13 @@ if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   alterx_max_subs=25
   alterx_max_perms=5000
   alterx_dnsx_timeout=2700
-  shuffledns_timeout=3600
+  alterx_dnsx_rate=3
+  dns_bruteforce_timeout=3600
+  dns_bruteforce_rate=3
+  dns_bruteforce_word_limit=5000
   dnsx_alive_timeout=2700
-  dnsx_threads=10
+  dnsx_threads=2
+  dnsx_rate=8
   httpx_alive_timeout=2700
   httpx_alive_rate=5
 fi
@@ -307,36 +329,37 @@ _run_passive_subdomains() {
 
 _run_wordlist_bruteforce() {
   local wordlist="${KARTOOS_WORDLISTS}/subdomain discovery.txt"
-  local sd_dir="${stage_tmp}/shuffledns"
-  local sd_out="${sub_logs}/shuffledns_bruteforce.txt"
-  mkdir -p "$sd_dir"
+  local capped_wordlist="${stage_tmp}/dnsx_bruteforce_words.txt"
+  local dnsx_out="${sub_logs}/dnsx_bruteforce.txt"
 
   if [[ ! -s "$wordlist" ]]; then
     tool_failures=$((tool_failures + 1))
-    kartoos_ui_tool_fail "shuffledns"
+    kartoos_ui_tool_fail "dnsx-bruteforce"
     return 0
   fi
 
-  local sd_rc=0
-  kartoos_ui_tool_start "shuffledns"
-  : > "$sd_out"
-  KARTOOS_TOOL_TIMEOUT="$shuffledns_timeout" kartoos_run_tool shuffledns -d "$target" \
-    -w "$wordlist" \
-    -r "${KARTOOS_WORDLISTS}/resolvers.txt" \
-    -tr "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" \
-    -mode bruteforce -sw -silent \
-    -directory "$sd_dir" -o "$sd_out" >/dev/null 2>&1 || sd_rc=$?
-  if kartoos_tool_was_interrupted "$sd_rc"; then
-    kartoos_ui_tool_skip "shuffledns" "Ctrl+C"
-  elif [[ "$sd_rc" -eq 124 ]]; then
-    _merge_subs_file "$sd_out" "shuffledns-bruteforce"
-    kartoos_ui_tool_timeout "shuffledns" "partial: $_last_merge_summary"
-  elif [[ "$sd_rc" -eq 0 ]]; then
-    _merge_subs_file "$sd_out" "shuffledns-bruteforce"
-    kartoos_ui_tool_done "shuffledns" "$_last_merge_summary"
+  if (( dns_bruteforce_word_limit > 0 )); then
+    head -n "$dns_bruteforce_word_limit" "$wordlist" > "$capped_wordlist"
+    wordlist="$capped_wordlist"
+  fi
+
+  local dnsx_rc=0
+  kartoos_ui_tool_start "dnsx-bruteforce"
+  : > "$dnsx_out"
+  KARTOOS_TOOL_TIMEOUT="$dns_bruteforce_timeout" kartoos_run_tool dnsx -d "$target" -w "$wordlist" \
+    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc \
+    -t "$dnsx_threads" -rl "$dns_bruteforce_rate" -retry 1 -o "$dnsx_out" >/dev/null 2>&1 || dnsx_rc=$?
+  if kartoos_tool_was_interrupted "$dnsx_rc"; then
+    kartoos_ui_tool_skip "dnsx-bruteforce" "Ctrl+C"
+  elif [[ "$dnsx_rc" -eq 124 ]]; then
+    _merge_subs_file "$dnsx_out" "dnsx-bruteforce"
+    kartoos_ui_tool_timeout "dnsx-bruteforce" "partial: $_last_merge_summary"
+  elif [[ "$dnsx_rc" -eq 0 ]]; then
+    _merge_subs_file "$dnsx_out" "dnsx-bruteforce"
+    kartoos_ui_tool_done "dnsx-bruteforce" "$_last_merge_summary"
   else
     tool_failures=$((tool_failures + 1))
-    kartoos_ui_tool_fail "shuffledns"
+    kartoos_ui_tool_fail "dnsx-bruteforce"
   fi
 }
 
@@ -392,7 +415,7 @@ _run_alterx_permutations() {
   fi
 
   local dx_rc=0
-  _kartoos_run_controlled timeout --foreground -k 3 "$alterx_dnsx_timeout" dnsx -l "$alt_cand" -silent -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -t "$dnsx_threads" -o "$alt_raw" </dev/null >/dev/null 2>&1 || dx_rc=$?
+  _kartoos_run_controlled timeout --foreground -k 3 "$alterx_dnsx_timeout" dnsx -l "$alt_cand" -silent -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -t "$dnsx_threads" -rl "$alterx_dnsx_rate" -o "$alt_raw" </dev/null >/dev/null 2>&1 || dx_rc=$?
   if kartoos_tool_was_interrupted "$dx_rc"; then
     : > "$alt_out"
     kartoos_ui_tool_skip "alterx+dnsx" "Ctrl+C"
@@ -429,7 +452,7 @@ _run_dns_alive_check() {
   local dx_rc=0
   kartoos_ui_tool_start "dnsx"
   KARTOOS_TOOL_TIMEOUT="$dnsx_alive_timeout" kartoos_run_tool dnsx -l "$all_subs" -a -aaaa -cname \
-    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t "$dnsx_threads" -o "$dns_raw" >/dev/null 2>&1 || dx_rc=$?
+    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t "$dnsx_threads" -rl "$dnsx_rate" -o "$dns_raw" >/dev/null 2>&1 || dx_rc=$?
   if kartoos_tool_was_interrupted "$dx_rc"; then
     : > "$dns_alive_subs"
     dnsx_ok=0
