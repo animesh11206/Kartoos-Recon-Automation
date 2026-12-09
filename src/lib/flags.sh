@@ -258,7 +258,7 @@ kartoos_ui_tool_start() {
   local clock_now
   clock_now="$(_kartoos_clock)"
   local text
-  printf -v text '  [~] %-18s looking... (%s) | Ctrl+P: pause' "$tool" "$clock_now"
+  printf -v text '  [~] %-18s looking... (%s)' "$tool" "$clock_now"
   if [[ -t 1 ]]; then
     printf '%s%s%s' "$KARTOOS_CLR_CYAN" "$text" "$KARTOOS_CLR_RESET"
     KARTOOS_UI_TOOL_LIVE=1
@@ -440,7 +440,8 @@ EOF
     [[ -n "$out_disp" ]] && _kartoos_banner_wrap_kv "Output" "$out_disp" ""
   fi
   printf '%s╚════════════════════════════════════════════════════════════════════╝%s\n' "$KARTOOS_CLR_CYAN" "$KARTOOS_CLR_RESET"
-  printf '%s  Tip: Ctrl+C skips current tool  |  Ctrl+C twice within 2s aborts%s\n' "$KARTOOS_CLR_YELLOW" "$KARTOOS_CLR_RESET"
+  printf '%s  Tip: Ctrl+C skips current tool  |  Ctrl+P pauses/resumes scan\n' "$KARTOOS_CLR_YELLOW"
+  printf '       Ctrl+C twice within 2s aborts%s\n' "$KARTOOS_CLR_RESET"
 }
 
 print_kartoos_help() {

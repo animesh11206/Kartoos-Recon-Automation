@@ -39,7 +39,7 @@ The scan profile controls how much work each stage performs. `--quick` reduces s
 ## Features
 
 - **7-Stage Modular Pipeline (`01` → `07`)**
-  1. **`01_discovery` — Subdomain Discovery**: Aggregates passive sources (`subfinder`, `assetfinder`, `chaos`, `github-subdomains`, `crt.sh`, `amass`), performs rate-limited DNS wordlist brute-forcing with `dnsx` in `--deep` mode, generates DNS permutations (`alterx` + `dnsx`), and verifies live DNS (`dnsx`) and HTTP/HTTPS hosts (`httpx`).
+  1. **`01_discovery` — Subdomain Discovery**: Aggregates passive sources (`subfinder`, `assetfinder`, `chaos`, `github-subdomains`, `crt.sh`, `amass`), falls back to Cert Spotter if crt.sh is unavailable, performs rate-limited DNS wordlist brute-forcing with `dnsx` in `--deep` mode, generates DNS permutations (`alterx` + `dnsx`), and verifies live DNS (`dnsx`) and HTTP/HTTPS hosts (`httpx`).
   2. **`02_infrastructure` — Infrastructure & Cloud Mapping**: Maps subdomains to IPv4/IPv6 addresses, CNAMEs, and CDNs (`dnsx`), resolves ASNs and IP CIDR ranges (`asnmap`), and hunts public cloud assets (`cloud_enum`).
   3. **`03_probing` — Port & Service Scanning**: Performs fast port discovery with `naabu` followed by targeted `nmap` service/version detection (`-sV`, plus `-sC` in `--deep`), partitioned into per-host folders (`hosts/<host>/`). Skippable via `--no-portscan`.
   4. **`04_crawling` — URL Harvesting, JavaScript & Secrets, VHosts, Parameters & APIs**:
@@ -190,7 +190,7 @@ kartoos -h | --help
 | Capability | `--quick` | `standard` *(default)* | `--deep` |
 |---|---|---|---|
 | Subdomain Passive Timeout / Amass | 10m tools / 15m `amass` (20m hard cap) | 20m tools / 30m `amass` (35m hard cap) | 30m tools / 60m `amass` (65m hard cap) |
-| `crt.sh` Request Timeout | 600s per attempt (up to 3 attempts) | 600s per attempt (up to 3 attempts) | 600s per attempt (up to 3 attempts) |
+| `crt.sh` Request Timeout | 600s per attempt (up to 4 retries; Cert Spotter fallback on failure) | 600s per attempt (up to 4 retries; Cert Spotter fallback on failure) | 600s per attempt (up to 4 retries; Cert Spotter fallback on failure) |
 | `dnsx` DNS Wordlist Bruteforce | Off | Off | **On** (up to `50,000` names; `60` DNS requests/sec; `1,800s` cap) |
 | `alterx` Permutations Cap | `25,000` (from top 100 subs; `12` DNS requests/sec) | `50,000` (`25` DNS requests/sec) | `100,000` (`50` DNS requests/sec) |
 | `cloud_enum` | `-qs -t 10` (`180s` cap) | `-t 15` (`300s` cap) | `-t 20` (`600s` cap) |
@@ -266,7 +266,7 @@ Every run creates `<output_dir>/<target>/<YYYY-MM-DD_HH-MM-SS>/` with consolidat
 │   │   ├── all_subdomains.txt                # Deduplicated passive + brute + permuted subdomains
 │   │   ├── alive_subdomains_dns.txt          # Wildcard-filtered DNS-resolving subdomains
 │   │   ├── alive_subdomains_http.txt         # Hostnames responding to HTTP/HTTPS
-│   │   └── logs/                             # subfinder, assetfinder, chaos, github, crtsh, amass, dnsx brute force, alterx, dnsx, httpx raw outputs
+│   │   └── logs/                             # subfinder, assetfinder, chaos, github, crtsh, certspotter fallback, amass, DNSx, HTTPx raw outputs
 │   ├── 02-infrastructure/
 │   │   ├── ips.txt                           # Unified deduplicated IPv4 + IPv6 addresses
 │   │   ├── subdomain_ip_map.txt              # subdomain -> IPs [cname: ...] [cdn: ...]

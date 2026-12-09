@@ -258,18 +258,17 @@ _run_passive_subdomains() {
   local crt_json_ok=0
   kartoos_ui_tool_start "crt.sh"
   : > "$crt_diag"
-  _kartoos_run_controlled curl -fsSL --connect-timeout 15 --max-time "$crt_timeout" --retry 2 --retry-delay 2 \
-    "https://crt.sh/?q=%25.${target}&output=json" -o "$crt_json" 2>"$crt_diag" || crt_rc=$?
-  if [[ "$crt_rc" -eq 0 ]] && jq -e 'type == "array"' "$crt_json" >/dev/null 2>>"$crt_diag"; then
+  : > "$crt_json"
+  _kartoos_run_controlled curl -fsSL --connect-timeout 20 --max-time "$crt_timeout" --retry 4 --retry-delay 3 --retry-max-time 90 \
+    --retry-connrefused --get --data-urlencode "q=%.${target}" --data-urlencode "output=json" --data-urlencode "deduplicate=Y" \
+    -H "Accept: application/json" -A "Kartoos-Recon-Automation/1.0" \
+    "https://crt.sh/" -o "$crt_json" 2>"$crt_diag" || crt_rc=$?
+  if jq -e 'type == "array"' "$crt_json" >/dev/null 2>>"$crt_diag"; then
     crt_json_ok=1
   fi
   if kartoos_tool_was_interrupted "$crt_rc"; then
     : > "$crt_out"
     kartoos_ui_tool_skip "crt.sh" "Ctrl+C"
-  elif [[ "$crt_rc" -eq 28 ]]; then
-    : > "$crt_out"
-    kartoos_log "crt.sh" "request timed out; see ${crt_diag}"
-    kartoos_ui_tool_timeout "crt.sh" "no complete response; see ${crt_diag}"
   elif [[ "$crt_json_ok" -eq 1 ]]; then
     jq -r '.[]? | .name_value? // empty' "$crt_json" 2>>"$crt_diag" \
       | tr '[:space:]' '\n' \
@@ -279,13 +278,34 @@ _run_passive_subdomains() {
     kartoos_ui_tool_done "crt.sh" "$_last_merge_summary"
   else
     : > "$crt_out"
-    tool_failures=$((tool_failures + 1))
-    if [[ "$crt_rc" -ne 0 ]]; then
-      kartoos_log "crt.sh" "curl exit code ${crt_rc}; see ${crt_diag}"
+    kartoos_log "crt.sh" "primary request failed (curl exit ${crt_rc}); trying Cert Spotter fallback"
+    local cs_json="${stage_tmp}/certspotter.json"
+    local cs_out="${sub_logs}/certspotter_fallback.txt"
+    local cs_rc=0
+    : > "$cs_out"
+    _kartoos_run_controlled curl -fsSL --connect-timeout 15 --max-time 60 --retry 2 --retry-delay 2 --get \
+      --data-urlencode "domain=${target}" --data-urlencode "include_subdomains=true" \
+      --data-urlencode "match_wildcards=true" --data-urlencode "expand=dns_names" \
+      "https://api.certspotter.com/v1/issuances" -o "$cs_json" 2>>"$crt_diag" || cs_rc=$?
+    if [[ "$cs_rc" -eq 0 ]] && jq -e 'type == "array"' "$cs_json" >/dev/null 2>>"$crt_diag"; then
+      jq -r '.[]? | .dns_names[]? // empty' "$cs_json" 2>>"$crt_diag" \
+        | _normalize_subs \
+        | sort -u > "$cs_out" || true
+      cp -f "$cs_out" "$crt_out"
+      _merge_subs_file "$crt_out" "certspotter-fallback"
+      kartoos_log "crt.sh" "crt.sh unavailable; Cert Spotter fallback returned ${_last_merge_summary}"
+      kartoos_ui_tool_done "crt.sh" "fallback: $_last_merge_summary"
+    elif kartoos_tool_was_interrupted "$cs_rc"; then
+      kartoos_ui_tool_skip "crt.sh" "Ctrl+C"
+    elif [[ "$crt_rc" -eq 28 || "$cs_rc" -eq 28 ]]; then
+      tool_failures=$((tool_failures + 1))
+      kartoos_log "crt.sh" "crt.sh and Cert Spotter fallback timed out; see ${crt_diag}"
+      kartoos_ui_tool_timeout "crt.sh" "both CT sources timed out"
     else
-      kartoos_log "crt.sh" "response was not a JSON array; see ${crt_diag}"
+      tool_failures=$((tool_failures + 1))
+      kartoos_log "crt.sh" "crt.sh exit ${crt_rc}; Cert Spotter fallback exit ${cs_rc}; see ${crt_diag}"
+      kartoos_ui_tool_fail "crt.sh"
     fi
-    kartoos_ui_tool_fail "crt.sh"
   fi
 
   local amass_dir="${stage_tmp}/amass_db"
