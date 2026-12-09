@@ -187,18 +187,12 @@ _run_passive_subdomains() {
     KARTOOS_ACTIVE_TOOL=chaos KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool chaos -d "$target" -silent -o "$ch_out" >/dev/null 2>&1 &
     ch_pid=$!
     passive_pids+=("$ch_pid")
-  else
-    kartoos_ui_tool_fail "chaos"
-    tool_failures=$((tool_failures + 1))
   fi
   if kartoos_tool_has_key github-subdomains; then
     kartoos_ui_tool_start "github-subdomains"
     KARTOOS_ACTIVE_TOOL=github-subdomains KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool github-subdomains -d "$target" -k -o "$gh_out" >/dev/null 2>&1 &
     gh_pid=$!
     passive_pids+=("$gh_pid")
-  else
-    kartoos_ui_tool_fail "github-subdomains"
-    tool_failures=$((tool_failures + 1))
   fi
   kartoos_wait_parallel_jobs "${passive_pids[@]}"
   [[ -n "$sf_pid" ]] && { wait "$sf_pid" || sf_rc=$?; }
