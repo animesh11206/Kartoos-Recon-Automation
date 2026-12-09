@@ -16,6 +16,7 @@ set "MODE_SET=0"
 set "NO_VULN=0"
 set "NO_PORTSCAN=0"
 set "NO_SCREENSHOTS=0"
+set "LOW_BANDWIDTH=0"
 set "BAD_HOST_ARGS=0"
 set "FORWARD_ARGS="
 
@@ -34,6 +35,7 @@ if "%CUR_ARG%"=="--deep" goto handle_deep
 if "%CUR_ARG%"=="--no-vuln" goto handle_novuln
 if "%CUR_ARG%"=="--no-portscan" goto handle_noportscan
 if "%CUR_ARG%"=="--no-screenshots" goto handle_noscreenshots
+if "%CUR_ARG%"=="--low-bandwidth" goto handle_lowbandwidth
 if "%CUR_ARG:~0,1%"=="-" goto handle_unknown_flag
 
 if not defined TARGET (
@@ -81,6 +83,12 @@ goto parse_loop
 
 :handle_noscreenshots
 set "NO_SCREENSHOTS=1"
+set "FORWARD_ARGS=%FORWARD_ARGS% %1"
+shift /1
+goto parse_loop
+
+:handle_lowbandwidth
+set "LOW_BANDWIDTH=1"
 set "FORWARD_ARGS=%FORWARD_ARGS% %1"
 shift /1
 goto parse_loop

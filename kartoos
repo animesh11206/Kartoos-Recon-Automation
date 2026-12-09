@@ -201,6 +201,7 @@ mode_set=0
 no_vuln=0
 no_portscan=0
 no_screenshots=0
+low_bandwidth=0
 bad_host_args=0
 forward_args=()
 
@@ -265,6 +266,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-screenshots)
       no_screenshots=1
+      forward_args+=("$1")
+      shift
+      ;;
+    --low-bandwidth)
+      low_bandwidth=1
       forward_args+=("$1")
       shift
       ;;

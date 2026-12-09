@@ -19,7 +19,7 @@ flowchart LR
     G --> H[07 Vulnerability checks]
 ```
 
-The scan profile controls how much work each stage performs. `--quick` reduces scan breadth and timeouts; the default profile balances coverage and runtime; `--deep` enables heavier enumeration and checks. Stages that can generate more traffic can also be skipped with flags such as `--no-portscan`, `--no-screenshots`, and `--no-vuln`.
+The scan profile controls how much work each stage performs. `--quick` reduces scan breadth and timeouts; the default profile balances coverage and runtime; `--deep` enables broader enumeration and checks. Add `--low-bandwidth` to cap request rates and concurrency across network-heavy stages. You can also skip stages with flags such as `--no-portscan`, `--no-screenshots`, and `--no-vuln`.
 
 ### Table of contents
 
@@ -68,7 +68,7 @@ docker build -t kartoos:latest .
 mkdir -p runs
 docker run --rm -it \
   -v "$PWD/runs:/output" \
-  kartoos:latest example.com --quick --no-portscan --no-screenshots --no-vuln
+  kartoos:latest example.com --quick --low-bandwidth --no-portscan --no-screenshots --no-vuln
 ```
 
 The run is saved under `runs/<target>/<UTC timestamp>/`. This quick-start command skips port scanning, screenshots, and vulnerability checks; remove those skip flags only when they are appropriate for your authorized assessment. Add `--env-file api.env` to the `docker run` command if you have configured optional provider credentials.
@@ -79,7 +79,7 @@ For Windows PowerShell, the equivalent volume mount is:
 New-Item -ItemType Directory -Force runs | Out-Null
 docker run --rm -it `
   -v "${PWD}/runs:/output" `
-  kartoos:latest example.com --quick --no-portscan --no-screenshots --no-vuln
+  kartoos:latest example.com --quick --low-bandwidth --no-portscan --no-screenshots --no-vuln
 ```
 
 ---
@@ -178,6 +178,7 @@ kartoos -h | --help
 | `-o, --output <dir>` | Host base output directory (`<dir>/<target>/<UTC_TIMESTAMP>/`). Defaults to the Kartoos root directory. Supports `--output=<dir>` and `-o=<dir>`. |
 | `--quick` | Fast reconnaissance profile (smaller wordlist slices, shallow crawling, skip Nikto/Subzy, top-100 ports). Mutually exclusive with `--deep`. |
 | `--deep` | Deep reconnaissance profile (2.17M subdomain wordlist brute-force, full port range, `-sC`, full wordlists, larger JS/crawl limits, Interactsh OAST). Mutually exclusive with `--quick`. |
+| `--low-bandwidth` | Apply conservative request-rate and concurrency caps across network-heavy stages; lowers Amass, DNS, HTTP, crawling, fuzzing, screenshots, and vulnerability scan limits. |
 | `--no-portscan` | Skip port scanning and service fingerprinting (`naabu`, `nmap`) in Stage 3. |
 | `--no-screenshots` | Skip headless web screenshots (`gowitness`) in Stage 6 and omit the `screenshots/` directory. |
 | `--no-vuln` | Skip vulnerability scanning (`nuclei`, `nikto`, `subzy`, `interactsh-client`) in Stage 7 and omit the `vuln-analysis/` directory. |

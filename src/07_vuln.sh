@@ -92,7 +92,8 @@ subzy_targets="${stage_tmp}/subzy_targets.txt"
 
 # Mode calibration
 nuclei_timeout=600
-nuclei_conc=35
+nuclei_conc=15
+nuclei_rate_limit=50
 nuclei_req_timeout=10
 nuclei_retries=1
 nuclei_max_extra_urls=30
@@ -101,19 +102,21 @@ nikto_maxtime=90
 nikto_req_timeout=8
 nikto_cmd_timeout=120
 subzy_timeout=180
-subzy_conc=15
+subzy_conc=8
 
 case "$KARTOOS_MODE" in
   quick)
     nuclei_timeout=300
-    nuclei_conc=25
+    nuclei_conc=10
+    nuclei_rate_limit=25
     nuclei_req_timeout=8
     nuclei_retries=1
     nuclei_max_extra_urls=0
     ;;
   standard)
     nuclei_timeout=600
-    nuclei_conc=35
+    nuclei_conc=15
+    nuclei_rate_limit=50
     nuclei_req_timeout=10
     nuclei_retries=1
     nuclei_max_extra_urls=30
@@ -122,11 +125,12 @@ case "$KARTOOS_MODE" in
     nikto_req_timeout=8
     nikto_cmd_timeout=120
     subzy_timeout=180
-    subzy_conc=15
+    subzy_conc=8
     ;;
   deep)
     nuclei_timeout=1200
-    nuclei_conc=50
+    nuclei_conc=25
+    nuclei_rate_limit=100
     nuclei_req_timeout=12
     nuclei_retries=2
     nuclei_max_extra_urls=100
@@ -135,9 +139,24 @@ case "$KARTOOS_MODE" in
     nikto_req_timeout=10
     nikto_cmd_timeout=240
     subzy_timeout=300
-    subzy_conc=25
+    subzy_conc=12
     ;;
 esac
+
+if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
+  nuclei_timeout=600
+  nuclei_conc=3
+  nuclei_rate_limit=5
+  nuclei_req_timeout=8
+  nuclei_retries=0
+  nuclei_max_extra_urls=5
+  nikto_max_hosts=2
+  nikto_maxtime=45
+  nikto_req_timeout=5
+  nikto_cmd_timeout=90
+  subzy_timeout=120
+  subzy_conc=2
+fi
 
 _prepare_vuln_targets() {
   # 1. Base live web targets from Stage 1 httpx, Stage 3 services, and resolvable Stage 4 vhosts
@@ -226,7 +245,7 @@ PY
     else
       printf '%s\n' "$target" > "$seed_hosts"
     fi
-    kartoos_run_tool httpx -l "$seed_hosts" -silent -nc -duc -no-stdin -t 50 -timeout 8 -retries 1 \
+    kartoos_run_tool httpx -l "$seed_hosts" -silent -nc -duc -no-stdin -t 5 -rl 5 -timeout 8 -retries 1 \
       > "${stage_tmp}/fallback_httpx.txt" 2>/dev/null || true
     grep -E '^https?://' "${stage_tmp}/fallback_httpx.txt" 2>/dev/null | sed 's/[[:space:]]*$//; s#/$##' | awk '!seen[$0]++' > "$web_targets" || true
   fi
@@ -341,7 +360,7 @@ _run_nuclei() {
 
   init_kartoos_api_configs || true
   local tpl_root="/root/nuclei-templates"
-  local -a n_args=(-l "$nuclei_targets" -c "$nuclei_conc" -rl 150 -timeout "$nuclei_req_timeout" -retries "$nuclei_retries" -duc -no-stdin -nc -silent -or -ot -jle "$nuclei_jsonl")
+  local -a n_args=(-l "$nuclei_targets" -c "$nuclei_conc" -rl "$nuclei_rate_limit" -timeout "$nuclei_req_timeout" -retries "$nuclei_retries" -duc -no-stdin -nc -silent -or -ot -jle "$nuclei_jsonl")
   if [[ -n "${KARTOOS_NUCLEI_CONFIG:-}" && -f "${KARTOOS_NUCLEI_CONFIG}" ]]; then
     n_args=(-config "$KARTOOS_NUCLEI_CONFIG" "${n_args[@]}")
   fi

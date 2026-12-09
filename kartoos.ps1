@@ -201,6 +201,7 @@ $ModeSet = $false
 $NoVuln = $false
 $NoPortscan = $false
 $NoScreenshots = $false
+$LowBandwidth = $false
 $BadHostArgs = $false
 $ForwardArgs = @()
 
@@ -267,6 +268,11 @@ for ($i = 0; $i -lt $args.Count; $i++) {
         }
         '^--no-screenshots$' {
             $NoScreenshots = $true
+            $ForwardArgs += $arg
+            break
+        }
+        '^--low-bandwidth$' {
+            $LowBandwidth = $true
             $ForwardArgs += $arg
             break
         }

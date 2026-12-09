@@ -132,31 +132,39 @@ _run_port_and_service_scan() {
   fi
 
   local naabu_timeout=360
+  local naabu_rate=200
   local -a naabu_mode_args=(-tp 1000)
   local -a nmap_mode_args=(-sV --version-intensity 5 --host-timeout 4m)
   case "$KARTOOS_MODE" in
     quick)
       naabu_timeout=180
+      naabu_rate=100
       naabu_mode_args=(-tp 100)
       nmap_mode_args=(-sV --version-intensity 2 --host-timeout 2m)
       ;;
     standard)
       naabu_timeout=360
+      naabu_rate=200
       naabu_mode_args=(-tp 1000)
       nmap_mode_args=(-sV --version-intensity 5 --host-timeout 4m)
       ;;
     deep)
       naabu_timeout=720
+      naabu_rate=300
       naabu_mode_args=(-tp full)
       nmap_mode_args=(-sV -sC --version-intensity 7 --host-timeout 8m)
       ;;
   esac
 
+  if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
+    naabu_rate=25
+  fi
+
   local naabu_ok=1
   local nb_rc=0
   kartoos_ui_tool_start "naabu"
   KARTOOS_TOOL_TIMEOUT="$naabu_timeout" kartoos_run_tool naabu -l "$scan_targets" "${naabu_mode_args[@]}" -s c -duc -nc -silent -no-stdin \
-    -timeout 2s -retries 2 -rate 1000 -o "$naabu_ports" >/dev/null 2>&1 || nb_rc=$?
+    -timeout 2s -retries 1 -rate "$naabu_rate" -o "$naabu_ports" >/dev/null 2>&1 || nb_rc=$?
   if kartoos_tool_was_interrupted "$nb_rc"; then
     naabu_ok=0
     : > "$naabu_ports"

@@ -158,10 +158,10 @@ params_slice_limit=0
 kr_schema_limit=0
 max_katana_targets=100
 katana_ext_filter="css,png,jpg,jpeg,gif,svg,ico,woff,woff2,ttf,eot,otf,mp4,mp3,webp,pdf,zip,gz,tar"
-katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 20 -p 15 -rl 200 -timeout 6 -retry 1 -ct 4m)
+katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 8 -p 5 -rl 50 -timeout 6 -retry 1 -ct 4m)
 katana_hard_timeout=270
 gau_blacklist="png,jpg,jpeg,gif,svg,ico,woff,woff2,ttf,eot,otf,css,mp4,mp3,webp,pdf,zip,gz,tar"
-gau_args=(--subs --providers wayback,otx,urlscan --threads 8 --timeout 15 --retries 2 --blacklist "$gau_blacklist")
+gau_args=(--subs --providers wayback,otx,urlscan --threads 4 --timeout 15 --retries 2 --blacklist "$gau_blacklist")
 gau_hard_timeout=90
 max_js_download=300
 xnl_timeout=240
@@ -170,12 +170,13 @@ max_vhost_origins=8
 max_x8_urls=20
 max_kr_hosts=15
 max_gql_leads=10
-ffuf_threads=50
+ffuf_threads=20
+ffuf_rate=10
 ffuf_vhost_maxtime=420
-x8_conc=8
+x8_conc=3
 x8_per_url_timeout=90
-kr_conn=35
-kr_hosts=15
+kr_conn=15
+kr_hosts=8
 kr_timeout=600
 
 case "$KARTOOS_MODE" in
@@ -184,9 +185,9 @@ case "$KARTOOS_MODE" in
     params_slice_limit=500
     kr_schema_limit=150
     max_katana_targets=30
-    katana_args=(-d 3 -jc -kf robotstxt -fsu -mdp 150 -ob -or -ef "$katana_ext_filter" -j -c 15 -p 10 -rl 150 -timeout 5 -retry 0 -ct 2m)
+    katana_args=(-d 3 -jc -kf robotstxt -fsu -mdp 150 -ob -or -ef "$katana_ext_filter" -j -c 5 -p 3 -rl 20 -timeout 5 -retry 0 -ct 2m)
     katana_hard_timeout=150
-    gau_args=(--subs --providers wayback,otx,urlscan --threads 6 --timeout 10 --retries 1 --blacklist "$gau_blacklist")
+    gau_args=(--subs --providers wayback,otx,urlscan --threads 3 --timeout 10 --retries 1 --blacklist "$gau_blacklist")
     gau_hard_timeout=45
     max_js_download=100
     xnl_timeout=120
@@ -195,11 +196,12 @@ case "$KARTOOS_MODE" in
     max_x8_urls=5
     max_kr_hosts=5
     max_gql_leads=5
-    ffuf_threads=30
+    ffuf_threads=10
+    ffuf_rate=5
     ffuf_vhost_maxtime=90
-    x8_conc=5
+    x8_conc=2
     x8_per_url_timeout=45
-    kr_conn=25
+    kr_conn=10
     kr_hosts=5
     kr_timeout=120
     ;;
@@ -208,9 +210,9 @@ case "$KARTOOS_MODE" in
     params_slice_limit=0
     kr_schema_limit=0
     max_katana_targets=100
-    katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 20 -p 15 -rl 200 -timeout 6 -retry 1 -ct 4m)
+    katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 8 -p 5 -rl 50 -timeout 6 -retry 1 -ct 4m)
     katana_hard_timeout=270
-    gau_args=(--subs --providers wayback,otx,urlscan --threads 8 --timeout 15 --retries 2 --blacklist "$gau_blacklist")
+    gau_args=(--subs --providers wayback,otx,urlscan --threads 4 --timeout 15 --retries 2 --blacklist "$gau_blacklist")
     gau_hard_timeout=90
     max_js_download=300
     xnl_timeout=240
@@ -219,11 +221,12 @@ case "$KARTOOS_MODE" in
     max_x8_urls=20
     max_kr_hosts=15
     max_gql_leads=10
-    ffuf_threads=50
+    ffuf_threads=20
+    ffuf_rate=10
     ffuf_vhost_maxtime=420
-    x8_conc=8
+    x8_conc=3
     x8_per_url_timeout=90
-    kr_conn=35
+    kr_conn=15
     kr_hosts=15
     kr_timeout=600
     ;;
@@ -232,9 +235,9 @@ case "$KARTOOS_MODE" in
     params_slice_limit=0
     kr_schema_limit=0
     max_katana_targets=250
-    katana_args=(-d 5 -jc -kf all -fx -td -fsu -mdp 600 -ob -or -ef "$katana_ext_filter" -j -c 25 -p 20 -rl 250 -timeout 8 -retry 1 -ct 6m)
+    katana_args=(-d 5 -jc -kf all -fx -td -fsu -mdp 600 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 100 -timeout 8 -retry 1 -ct 6m)
     katana_hard_timeout=400
-    gau_args=(--subs --providers wayback,commoncrawl,otx,urlscan --threads 10 --timeout 20 --retries 2 --blacklist "$gau_blacklist")
+    gau_args=(--subs --providers wayback,commoncrawl,otx,urlscan --threads 6 --timeout 20 --retries 2 --blacklist "$gau_blacklist")
     gau_hard_timeout=180
     max_js_download=800
     xnl_timeout=360
@@ -243,15 +246,34 @@ case "$KARTOOS_MODE" in
     max_x8_urls=50
     max_kr_hosts=40
     max_gql_leads=20
-    ffuf_threads=60
+    ffuf_threads=30
+    ffuf_rate=20
     ffuf_vhost_maxtime=600
-    x8_conc=10
+    x8_conc=4
     x8_per_url_timeout=120
-    kr_conn=45
-    kr_hosts=25
+    kr_conn=20
+    kr_hosts=12
     kr_timeout=900
     ;;
 esac
+
+if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
+  max_katana_targets=20
+  max_js_download=25
+  max_vhost_origins=2
+  max_x8_urls=2
+  max_kr_hosts=2
+  max_gql_leads=2
+  katana_args=(-d 2 -jc -kf robotstxt -fsu -mdp 50 -ob -or -ef "$katana_ext_filter" -j -c 2 -p 2 -rl 5 -timeout 5 -retry 0 -ct 90s)
+  katana_hard_timeout=120
+  gau_args=(--subs --providers wayback,otx,urlscan --threads 2 --timeout 8 --retries 1 --blacklist "$gau_blacklist")
+  ffuf_threads=2
+  ffuf_rate=2
+  x8_conc=1
+  kr_conn=3
+  kr_hosts=2
+  kr_timeout=120
+fi
 
 _prepare_seeds() {
   # Build live HTTP base URLs from Stage 1 httpx_alive.txt AND any non-80/443 web ports from Stage 3.
@@ -343,7 +365,11 @@ PY
   fi
 
   if [[ -s "$extra_port_targets" ]] && command -v httpx >/dev/null 2>&1; then
-    KARTOOS_TOOL_TIMEOUT=120 kartoos_run_tool httpx -l "$extra_port_targets" -silent -nc -duc -no-stdin -t 50 -timeout 8 -retries 1 \
+    local extra_http_rate=10
+    if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
+      extra_http_rate=5
+    fi
+    KARTOOS_TOOL_TIMEOUT=120 kartoos_run_tool httpx -l "$extra_port_targets" -silent -nc -duc -no-stdin -t 10 -rl "$extra_http_rate" -timeout 8 -retries 1 \
       > "${stage_tmp}/fallback_httpx.txt" 2>/dev/null || true
     if [[ -s "${stage_tmp}/fallback_httpx.txt" ]]; then
       {
@@ -1056,7 +1082,7 @@ _run_ffuf_vhosts() {
     local out_part="${stage_tmp}/ffuf_vhost_${scanned}.json"
     local ff_rc=0
     ffuf -u "${origin_url%/}/" -H "Host: FUZZ.${target}" -w "$vhost_wl" -ac -sf -se -s -noninteractive -json \
-      -t "$ffuf_threads" -timeout 10 -maxtime-job "$ffuf_vhost_maxtime" -o "$out_part" </dev/null >/dev/null 2>&1 || ff_rc=$?
+      -t "$ffuf_threads" -rate "$ffuf_rate" -timeout 10 -maxtime-job "$ffuf_vhost_maxtime" -o "$out_part" </dev/null >/dev/null 2>&1 || ff_rc=$?
     if kartoos_tool_was_interrupted "$ff_rc"; then
       ffuf_interrupted=1
       if [[ -s "$out_part" ]]; then

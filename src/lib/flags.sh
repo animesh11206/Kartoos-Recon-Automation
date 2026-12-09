@@ -11,6 +11,7 @@ KARTOOS_MODE="standard"
 KARTOOS_NO_VULN=0
 KARTOOS_NO_PORTSCAN=0
 KARTOOS_NO_SCREENSHOTS=0
+KARTOOS_LOW_BANDWIDTH=0
 KARTOOS_HELP=0
 
 KARTOOS_CLR_RESET=""
@@ -436,6 +437,7 @@ Options:
   -o, --output <dir>   Host output directory (defaults to the Kartoos root directory)
   --quick              Run fast reconnaissance profile (lightweight discovery & probing)
   --deep               Run deep reconnaissance profile (exhaustive enumeration & fuzzing)
+  --low-bandwidth      Cap network rates and concurrency across scanning stages
   --no-vuln            Skip vulnerability scanning stage (nuclei, nikto, etc.)
   --no-portscan        Skip IP/port scanning and service discovery (naabu, nmap, etc.)
   --no-screenshots     Skip headless web screenshots stage (gowitness)
@@ -814,6 +816,7 @@ parse_kartoos_flags() {
   KARTOOS_NO_VULN=0
   KARTOOS_NO_PORTSCAN=0
   KARTOOS_NO_SCREENSHOTS=0
+  KARTOOS_LOW_BANDWIDTH=0
   KARTOOS_HELP=0
 
   local mode_set=0
@@ -852,6 +855,10 @@ parse_kartoos_flags() {
         ;;
       --no-screenshots)
         KARTOOS_NO_SCREENSHOTS=1
+        shift
+        ;;
+      --low-bandwidth)
+        KARTOOS_LOW_BANDWIDTH=1
         shift
         ;;
       -*)

@@ -155,7 +155,11 @@ PY
     else
       printf '%s\n' "$target" > "$seed_hosts"
     fi
-    kartoos_run_tool httpx -l "$seed_hosts" -silent -nc -duc -no-stdin -t 50 -timeout 8 -retries 1 \
+    local seed_httpx_rate=10
+    if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
+      seed_httpx_rate=5
+    fi
+    kartoos_run_tool httpx -l "$seed_hosts" -silent -nc -duc -no-stdin -t 5 -rl "$seed_httpx_rate" -timeout 8 -retries 1 \
       >> "$shot_targets" 2>/dev/null || true
   fi
 
@@ -183,6 +187,14 @@ PY
       gw_cmd_timeout=600
       ;;
   esac
+
+  if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
+    max_shots=10
+    gw_threads=1
+    gw_page_timeout=10
+    gw_delay=5
+    gw_cmd_timeout=180
+  fi
 
   local shot_dedup="${stage_tmp}/shot_targets_dedup.txt"
   grep -E '^https?://' "$shot_targets" 2>/dev/null | sed 's/[[:space:]]*$//' | awk '!seen[$0]++' | head -n "$max_shots" > "$shot_dedup" || true

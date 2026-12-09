@@ -44,7 +44,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     for pkg in \
-        github.com/owasp-amass/amass/v4/...@master \
+        github.com/owasp-amass/amass/v4/...@v4.2.0 \
         github.com/tomnomnom/assetfinder@latest \
         github.com/gwen001/github-subdomains@latest \
         github.com/tomnomnom/anew@latest \

@@ -42,11 +42,17 @@ range_count=0
 cloud_count=0
 
 cloud_timeout=300
+dnsx_threads=40
 case "$KARTOOS_MODE" in
-  quick)    cloud_timeout=180 ;;
-  standard) cloud_timeout=300 ;;
-  deep)     cloud_timeout=600 ;;
+  quick)    cloud_timeout=180; dnsx_threads=25 ;;
+  standard) cloud_timeout=300; dnsx_threads=40 ;;
+  deep)     cloud_timeout=600; dnsx_threads=60 ;;
 esac
+
+if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
+  cloud_timeout=180
+  dnsx_threads=10
+fi
 
 stage_tmp="$(mktemp -d)"
 _cleanup_02_infrastructure() {
@@ -71,7 +77,7 @@ _run_ip_mapping() {
   local dx_rc=0
   kartoos_ui_tool_start "dnsx"
   KARTOOS_TOOL_TIMEOUT=240 kartoos_run_tool dnsx -l "$dns_input" -a -aaaa -cname -cdn -resp -j \
-    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t 100 -o "$dnsx_jsonl" >/dev/null 2>&1 || dx_rc=$?
+    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t "$dnsx_threads" -o "$dnsx_jsonl" >/dev/null 2>&1 || dx_rc=$?
   if kartoos_tool_was_interrupted "$dx_rc"; then
     : > "$dnsx_jsonl"
     : > "$ips_file"
@@ -202,6 +208,9 @@ PY
     standard) ce_args=(-t 15) ;;
     deep)     ce_args=(-t 20) ;;
   esac
+  if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
+    ce_args=(-qs -t 3)
+  fi
   if [[ -s "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" ]]; then
     ce_args+=(-nsf "${KARTOOS_WORDLISTS}/resolvers-trusted.txt")
   fi
