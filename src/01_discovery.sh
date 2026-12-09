@@ -161,9 +161,53 @@ _merge_subs_file() {
 
 _run_passive_subdomains() {
   local sf_out="${sub_logs}/subfinder.txt"
-  local sf_rc=0
+  local af_raw="${stage_tmp}/assetfinder.raw"
+  local af_out="${sub_logs}/assetfinder.txt"
+  local ch_out="${sub_logs}/chaos.txt"
+  local gh_out="${sub_logs}/github_subdomains.txt"
+  local sf_rc=0 af_rc=0 ch_rc=0 gh_rc=0
+  local sf_pid="" af_pid="" ch_pid="" gh_pid=""
+  local -a passive_pids=()
+
+  KARTOOS_PARALLEL_GROUP=1
+  KARTOOS_CENTRAL_PAUSE=1
+  export KARTOOS_PARALLEL_GROUP KARTOOS_CENTRAL_PAUSE
+  rm -f "${KARTOOS_CTRL_DIR}/skip-current" "${KARTOOS_CTRL_DIR}/pause" 2>/dev/null || true
   kartoos_ui_tool_start "subfinder"
-  KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool subfinder -d "$target" -all -silent -o "$sf_out" >/dev/null 2>&1 || sf_rc=$?
+  kartoos_ui_tool_start "assetfinder"
+  KARTOOS_ACTIVE_TOOL=subfinder KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool subfinder -d "$target" -all -silent -o "$sf_out" >/dev/null 2>&1 &
+  sf_pid=$!
+  passive_pids+=("$sf_pid")
+  KARTOOS_ACTIVE_TOOL=assetfinder KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool assetfinder --subs-only "$target" > "$af_raw" 2>/dev/null &
+  af_pid=$!
+  passive_pids+=("$af_pid")
+
+  if kartoos_tool_has_key chaos; then
+    kartoos_ui_tool_start "chaos"
+    KARTOOS_ACTIVE_TOOL=chaos KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool chaos -d "$target" -silent -o "$ch_out" >/dev/null 2>&1 &
+    ch_pid=$!
+    passive_pids+=("$ch_pid")
+  else
+    kartoos_ui_tool_fail "chaos"
+    tool_failures=$((tool_failures + 1))
+  fi
+  if kartoos_tool_has_key github-subdomains; then
+    kartoos_ui_tool_start "github-subdomains"
+    KARTOOS_ACTIVE_TOOL=github-subdomains KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool github-subdomains -d "$target" -k -o "$gh_out" >/dev/null 2>&1 &
+    gh_pid=$!
+    passive_pids+=("$gh_pid")
+  else
+    kartoos_ui_tool_fail "github-subdomains"
+    tool_failures=$((tool_failures + 1))
+  fi
+  kartoos_wait_parallel_jobs "${passive_pids[@]}"
+  [[ -n "$sf_pid" ]] && { wait "$sf_pid" || sf_rc=$?; }
+  [[ -n "$af_pid" ]] && { wait "$af_pid" || af_rc=$?; }
+  [[ -n "$ch_pid" ]] && { wait "$ch_pid" || ch_rc=$?; }
+  [[ -n "$gh_pid" ]] && { wait "$gh_pid" || gh_rc=$?; }
+  KARTOOS_PARALLEL_GROUP=0
+  export KARTOOS_PARALLEL_GROUP
+
   if kartoos_tool_was_interrupted "$sf_rc"; then
     kartoos_ui_tool_skip "subfinder" "Ctrl+C"
   elif [[ "$sf_rc" -eq 124 ]]; then
@@ -177,11 +221,6 @@ _run_passive_subdomains() {
     kartoos_ui_tool_fail "subfinder"
   fi
 
-  local af_raw="${stage_tmp}/assetfinder.raw"
-  local af_out="${sub_logs}/assetfinder.txt"
-  local af_rc=0
-  kartoos_ui_tool_start "assetfinder"
-  KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool assetfinder --subs-only "$target" > "$af_raw" 2>/dev/null || af_rc=$?
   if kartoos_tool_was_interrupted "$af_rc"; then
     : > "$af_out"
     kartoos_ui_tool_skip "assetfinder" "Ctrl+C"
@@ -208,10 +247,6 @@ _run_passive_subdomains() {
   fi
 
   if kartoos_tool_has_key chaos; then
-    local ch_out="${sub_logs}/chaos.txt"
-    local ch_rc=0
-    kartoos_ui_tool_start "chaos"
-    KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool chaos -d "$target" -silent -o "$ch_out" >/dev/null 2>&1 || ch_rc=$?
     if kartoos_tool_was_interrupted "$ch_rc"; then
       kartoos_ui_tool_skip "chaos" "Ctrl+C"
     elif [[ "$ch_rc" -eq 124 ]]; then
@@ -230,10 +265,6 @@ _run_passive_subdomains() {
   fi
 
   if kartoos_tool_has_key github-subdomains; then
-    local gh_out="${sub_logs}/github_subdomains.txt"
-    local gh_rc=0
-    kartoos_ui_tool_start "github-subdomains"
-    KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool github-subdomains -d "$target" -k -o "$gh_out" >/dev/null 2>&1 || gh_rc=$?
     if kartoos_tool_was_interrupted "$gh_rc"; then
       kartoos_ui_tool_skip "github-subdomains" "Ctrl+C"
     elif [[ "$gh_rc" -eq 124 ]]; then

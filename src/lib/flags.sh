@@ -283,7 +283,10 @@ kartoos_ui_tool_start() {
   clock_now="$(_kartoos_clock)"
   local text
   printf -v text '  [~] %-18s looking... (%s)' "$tool" "$clock_now"
-  if [[ -t 1 ]]; then
+  if [[ "${KARTOOS_PARALLEL_GROUP:-0}" -eq 1 ]]; then
+    printf '%s%s%s\n' "$KARTOOS_CLR_CYAN" "$text" "$KARTOOS_CLR_RESET"
+    KARTOOS_UI_TOOL_LIVE=0
+  elif [[ -t 1 ]]; then
     printf '%s%s%s' "$KARTOOS_CLR_CYAN" "$text" "$KARTOOS_CLR_RESET"
     KARTOOS_UI_TOOL_LIVE=1
   else
@@ -382,6 +385,52 @@ kartoos_ui_tool_skip() {
   local text
   printf -v text '  [-] %-18s %s' "$tool" "$msg"
   _kartoos_ui_finish_tool_line "$KARTOOS_CLR_YELLOW" "$text"
+}
+
+kartoos_wait_parallel_jobs() {
+  local -a pids=("$@")
+  local pid active keypress="" tty_state=""
+  (( ${#pids[@]} > 0 )) || return 0
+  KARTOOS_CENTRAL_PAUSE=1
+  export KARTOOS_CENTRAL_PAUSE
+  if [[ -r /dev/tty ]] && command -v stty >/dev/null 2>&1; then
+    tty_state="$(stty -g </dev/tty 2>/dev/null || true)"
+    if [[ -n "$tty_state" ]]; then
+      KARTOOS_PAUSE_TTY_STATE="$tty_state"
+      stty -echo -icanon min 0 time 1 </dev/tty 2>/dev/null || true
+    fi
+  fi
+  while :; do
+    active=0
+    for pid in "${pids[@]}"; do
+      kill -0 "$pid" 2>/dev/null && active=1
+    done
+    (( active )) || break
+
+    if [[ -r /dev/tty ]]; then
+      keypress=""
+      IFS= read -r -s -n 1 -t 0.1 keypress </dev/tty || true
+      if [[ "$keypress" == $'\x10' ]]; then
+        if [[ -f "${KARTOOS_CTRL_DIR}/pause" ]]; then
+          rm -f "${KARTOOS_CTRL_DIR}/pause"
+          _kartoos_append_log "[~] Parallel commands resumed by Ctrl+P"
+        else
+          : > "${KARTOOS_CTRL_DIR}/pause"
+          _kartoos_append_log "[~] Parallel commands paused by Ctrl+P"
+        fi
+      fi
+    else
+      sleep 0.1
+    fi
+    if [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]]; then
+      : > "${KARTOOS_CTRL_DIR}/skip-current" 2>/dev/null || true
+    fi
+  done
+  _kartoos_restore_pause_tty
+  rm -f "${KARTOOS_CTRL_DIR}/pause" "${KARTOOS_CTRL_DIR}/skip-current" 2>/dev/null || true
+  KARTOOS_CENTRAL_PAUSE=0
+  KARTOOS_TOOL_INTERRUPTED=0
+  export KARTOOS_CENTRAL_PAUSE
 }
 
 _kartoos_banner_box_line() {
@@ -485,7 +534,8 @@ EOF
   fi
   printf '%s╚════════════════════════════════════════════════════════════════════╝%s\n' "$KARTOOS_CLR_CYAN" "$KARTOOS_CLR_RESET"
   printf '%s  Tip: Ctrl+C skips current tool  |  Ctrl+P pauses/resumes scan\n' "$KARTOOS_CLR_YELLOW"
-  printf '       Ctrl+C twice within 2s aborts%s\n' "$KARTOOS_CLR_RESET"
+  printf '       Ctrl+C twice within 2s aborts | Max 3 commands at once (2 low-bandwidth)\n'
+  printf '       Modules run one by one%s\n' "$KARTOOS_CLR_RESET"
 }
 
 print_kartoos_help() {
