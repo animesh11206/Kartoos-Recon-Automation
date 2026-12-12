@@ -89,6 +89,9 @@ KARTOOS_UI_TOOL_LIVE=0
 KARTOOS_TOOL_INTERRUPTED=0
 KARTOOS_ACTIVE_TOOL=""
 KARTOOS_UI_TOOL_STARTS=()
+KARTOOS_UI_PARALLEL_TOOLS=()
+KARTOOS_UI_PARALLEL_ROW_COUNT=0
+KARTOOS_UI_PARALLEL_FINISHED=0
 KARTOOS_LAST_SIGINT_MS=0
 KARTOOS_CTRL_OWNER=0
 KARTOOS_CURRENT_STAGE="${KARTOOS_CURRENT_STAGE:-unknown}"
@@ -269,6 +272,10 @@ kartoos_ui_module_skip() {
 _kartoos_ui_finish_tool_line() {
   local color="$1"
   local text="$2"
+  if _kartoos_ui_update_parallel_line "$color" "$text"; then
+    _kartoos_append_log "$text"
+    return 0
+  fi
   if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
     printf '\r\033[K%s%s%s\n' "$color" "$text" "$KARTOOS_CLR_RESET"
     KARTOOS_UI_TOOL_LIVE=0
@@ -276,6 +283,32 @@ _kartoos_ui_finish_tool_line() {
     printf '%s%s%s\n' "$color" "$text" "$KARTOOS_CLR_RESET"
   fi
   _kartoos_append_log "$text"
+}
+
+kartoos_ui_parallel_reset() {
+  KARTOOS_UI_PARALLEL_TOOLS=()
+  KARTOOS_UI_PARALLEL_ROW_COUNT=0
+  KARTOOS_UI_PARALLEL_FINISHED=0
+}
+
+_kartoos_ui_update_parallel_line() {
+  local color="$1" text="$2" idx row move_up tool
+  tool="${text:6:18}"
+  tool="${tool%% *}"
+  [[ -t 1 && ${#KARTOOS_UI_PARALLEL_TOOLS[@]} -gt 0 ]] || return 1
+  for idx in "${!KARTOOS_UI_PARALLEL_TOOLS[@]}"; do
+    if [[ "${KARTOOS_UI_PARALLEL_TOOLS[$idx]}" == "$tool" ]]; then
+      row=$((idx + 1))
+      move_up=$((KARTOOS_UI_PARALLEL_ROW_COUNT - row + 1))
+      printf '\033[s\033[%dA\r\033[K%s%s%s\033[u' "$move_up" "$color" "$text" "$KARTOOS_CLR_RESET"
+      KARTOOS_UI_PARALLEL_FINISHED=$((KARTOOS_UI_PARALLEL_FINISHED + 1))
+      if (( KARTOOS_UI_PARALLEL_FINISHED >= KARTOOS_UI_PARALLEL_ROW_COUNT )); then
+        kartoos_ui_parallel_reset
+      fi
+      return 0
+    fi
+  done
+  return 1
 }
 
 _kartoos_ui_tool_elapsed() {
@@ -331,9 +364,12 @@ kartoos_ui_tool_start() {
   local text
   printf -v text '  [~] %-18s looking... (%s)' "$tool" "$clock_now"
   if [[ "${KARTOOS_PARALLEL_GROUP:-0}" -eq 1 ]]; then
-    # Concurrent children cannot safely rewrite one another's terminal rows.
-    # Emit only the final state for these tools to keep one line per tool.
     KARTOOS_UI_TOOL_LIVE=0
+    if [[ -t 1 ]]; then
+      KARTOOS_UI_PARALLEL_ROW_COUNT=$((KARTOOS_UI_PARALLEL_ROW_COUNT + 1))
+      KARTOOS_UI_PARALLEL_TOOLS+=("$tool")
+      printf '%s%s%s\n' "$KARTOOS_CLR_CYAN" "$text" "$KARTOOS_CLR_RESET"
+    fi
     _kartoos_append_log "$text"
     return 0
   elif [[ -t 1 ]]; then

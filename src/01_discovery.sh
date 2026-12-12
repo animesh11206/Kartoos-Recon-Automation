@@ -186,6 +186,7 @@ _run_passive_subdomains() {
   KARTOOS_PARALLEL_GROUP=1
   KARTOOS_CENTRAL_PAUSE=1
   export KARTOOS_PARALLEL_GROUP KARTOOS_CENTRAL_PAUSE
+  kartoos_ui_parallel_reset
   rm -f "${KARTOOS_CTRL_DIR}/skip-current" "${KARTOOS_CTRL_DIR}/pause" 2>/dev/null || true
   kartoos_ui_tool_start "subfinder"
   kartoos_ui_tool_start "assetfinder"
