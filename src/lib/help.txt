@@ -24,6 +24,8 @@ Profiles:
   Standard is the default. --quick and --deep cannot be combined.
   Profiles share complete, purpose-built wordlists; limits apply to targets,
   request rates, and elapsed run time rather than taking the first N words.
+  Request-rate limits are per-tool aggregate ceilings. Quick mode keeps useful
+  throughput while reducing scan breadth; --low-bandwidth applies stricter caps.
   Quick Nuclei checks high/critical exposures and takeovers on 3 priority URLs
   (1 with --low-bandwidth) to keep its request budget useful.
   --low-bandwidth can be combined with any profile.

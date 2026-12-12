@@ -45,27 +45,28 @@ cloud_count=0
 record_count=0
 
 cloud_timeout=300
-dnsx_threads=40
-dnsx_rate=40
+dnsx_threads=60
+dnsx_rate=100
 dnsx_map_timeout=240
 dnsx_retry_count=2
 dnsx_query_timeout=3s
 dnsx_zone_timeout=60
+dnsx_zone_rate=15
 case "$KARTOOS_MODE" in
-  quick)    cloud_timeout=180; dnsx_threads=10; dnsx_rate=25 ;;
-  standard) cloud_timeout=300; dnsx_threads=15; dnsx_rate=50 ;;
-  deep)     cloud_timeout=600; dnsx_threads=20; dnsx_rate=60 ;;
+  quick)    cloud_timeout=180 ;;
+  standard) cloud_timeout=300 ;;
+  deep)     cloud_timeout=600 ;;
 esac
 
 if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   cloud_timeout=180
-  dnsx_threads=3
+  dnsx_threads=5
   dnsx_rate=4
   dnsx_map_timeout=1200
   dnsx_retry_count=1
   dnsx_query_timeout=2s
   dnsx_zone_timeout=30
-  dnsx_threads=5
+  dnsx_zone_rate=4
 fi
 
 stage_tmp="$(mktemp -d)"
@@ -121,7 +122,7 @@ _run_ip_mapping() {
     local zone_targets="${stage_tmp}/dnsx_zone_target.txt"
     printf '%s\n' "$target" > "$zone_targets"
     KARTOOS_TOOL_TIMEOUT="$dnsx_zone_timeout" kartoos_run_tool dnsx -l "$zone_targets" -ns -mx -txt -srv -soa -caa -resp -j \
-      -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -silent -stats -nc -duc -t 2 -rl 5 \
+      -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -silent -stats -nc -duc -t 2 -rl "$dnsx_zone_rate" \
       -retry "$dnsx_retry_count" -timeout "$dnsx_query_timeout" -o "$zone_jsonl" >/dev/null 2>"$zone_errors" || zone_rc=$?
     if [[ -s "$zone_jsonl" ]]; then
       cat "$zone_jsonl" >> "$dnsx_jsonl"
@@ -353,10 +354,10 @@ PY
     return 0
   fi
 
-  local -a ce_args=(-t 15)
+  local -a ce_args=(-t 20)
   case "$KARTOOS_MODE" in
-    quick)    ce_args=(-qs -t 10) ;;
-    standard) ce_args=(-t 15) ;;
+    quick)    ce_args=(-qs -t 20) ;;
+    standard) ce_args=(-t 20) ;;
     deep)     ce_args=(-t 20) ;;
   esac
   if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then

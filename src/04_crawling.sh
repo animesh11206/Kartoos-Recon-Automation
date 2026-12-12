@@ -192,14 +192,15 @@ vhost_origins="${stage_tmp}/vhost_origins.txt"
 : > "$scope_domains"
 : > "$vhost_origins"
 
-# Mode calibration: all profiles use the full recommended wordlists; profile
-# differences come from target counts, rate limits, and crawl depth.
+# Mode calibration: normal profiles share throughput ceilings and use the full
+# recommended wordlists; profile differences come from target counts, timeouts,
+# and crawl depth.
 max_katana_targets=100
 katana_ext_filter="css,png,jpg,jpeg,gif,svg,ico,woff,woff2,ttf,eot,otf,mp4,mp3,webp,pdf,zip,gz,tar"
-katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 8 -p 5 -rl 50 -timeout 6 -retry 1 -ct 4m)
+katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 125 -timeout 6 -retry 1 -ct 4m)
 katana_hard_timeout=270
 gau_blacklist="png,jpg,jpeg,gif,svg,ico,woff,woff2,ttf,eot,otf,css,mp4,mp3,webp,pdf,zip,gz,tar"
-gau_args=(--subs --providers wayback,otx,urlscan --threads 4 --timeout 15 --retries 2 --blacklist "$gau_blacklist")
+gau_args=(--subs --providers wayback,otx,urlscan --threads 6 --timeout 15 --retries 2 --blacklist "$gau_blacklist")
 gau_hard_timeout=90
 max_js_download=300
 xnl_timeout=240
@@ -209,15 +210,15 @@ max_directory_hosts=8
 max_x8_urls=20
 max_kr_hosts=15
 max_gql_leads=10
-ffuf_threads=5
-ffuf_rate=5
+ffuf_threads=8
+ffuf_rate=15
 ffuf_vhost_maxtime=420
 ffuf_directory_maxtime=240
-x8_conc=1
+x8_conc=8
 x8_delay_ms=0
 x8_per_url_timeout=90
 kr_conn=1
-kr_hosts=1
+kr_hosts=20
 kr_timeout=600
 uro_timeout=60
 jsluice_file_timeout=15
@@ -226,9 +227,9 @@ gitleaks_timeout=180
 case "$KARTOOS_MODE" in
   quick)
     max_katana_targets=30
-    katana_args=(-d 3 -jc -kf robotstxt -fsu -mdp 150 -ob -or -ef "$katana_ext_filter" -j -c 5 -p 3 -rl 20 -timeout 5 -retry 0 -ct 2m)
+    katana_args=(-d 3 -jc -kf robotstxt -fsu -mdp 150 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 125 -timeout 5 -retry 0 -ct 2m)
     katana_hard_timeout=150
-    gau_args=(--subs --providers wayback,otx,urlscan --threads 3 --timeout 10 --retries 1 --blacklist "$gau_blacklist")
+    gau_args=(--subs --providers wayback,otx,urlscan --threads 6 --timeout 10 --retries 1 --blacklist "$gau_blacklist")
     gau_hard_timeout=45
     max_js_download=100
     xnl_timeout=120
@@ -238,23 +239,23 @@ case "$KARTOOS_MODE" in
     max_x8_urls=5
     max_kr_hosts=5
     max_gql_leads=5
-    ffuf_threads=2
-    ffuf_rate=3
+    ffuf_threads=8
+    ffuf_rate=15
     ffuf_vhost_maxtime=90
     ffuf_directory_maxtime=90
-    x8_conc=4
+    x8_conc=8
     x8_per_url_timeout=120
     kr_conn=1
-    kr_hosts=1
+    kr_hosts=20
     kr_timeout=120
     jsluice_file_timeout=8
     gitleaks_timeout=90
     ;;
   standard)
     max_katana_targets=100
-    katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 8 -p 5 -rl 50 -timeout 6 -retry 1 -ct 4m)
+    katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 125 -timeout 6 -retry 1 -ct 4m)
     katana_hard_timeout=270
-    gau_args=(--subs --providers wayback,otx,urlscan --threads 4 --timeout 15 --retries 2 --blacklist "$gau_blacklist")
+    gau_args=(--subs --providers wayback,otx,urlscan --threads 6 --timeout 15 --retries 2 --blacklist "$gau_blacklist")
     gau_hard_timeout=90
     max_js_download=300
     xnl_timeout=240
@@ -264,21 +265,21 @@ case "$KARTOOS_MODE" in
     max_x8_urls=20
     max_kr_hosts=15
     max_gql_leads=10
-    ffuf_threads=5
-    ffuf_rate=5
+    ffuf_threads=8
+    ffuf_rate=15
     ffuf_vhost_maxtime=420
     ffuf_directory_maxtime=240
-    x8_conc=4
+    x8_conc=8
     x8_per_url_timeout=120
     kr_conn=1
-    kr_hosts=1
+    kr_hosts=20
     kr_timeout=600
     jsluice_file_timeout=15
     gitleaks_timeout=180
     ;;
   deep)
     max_katana_targets=250
-    katana_args=(-d 5 -jc -kf all -fx -td -fsu -mdp 600 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 100 -timeout 8 -retry 1 -ct 6m)
+    katana_args=(-d 5 -jc -kf all -fx -td -fsu -mdp 600 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 125 -timeout 8 -retry 1 -ct 6m)
     katana_hard_timeout=400
     gau_args=(--subs --providers wayback,commoncrawl,otx,urlscan --threads 6 --timeout 20 --retries 2 --blacklist "$gau_blacklist")
     gau_hard_timeout=180
@@ -291,13 +292,13 @@ case "$KARTOOS_MODE" in
     max_kr_hosts=40
     max_gql_leads=20
     ffuf_threads=8
-    ffuf_rate=10
+    ffuf_rate=15
     ffuf_vhost_maxtime=600
     ffuf_directory_maxtime=300
-    x8_conc=6
+    x8_conc=8
     x8_per_url_timeout=180
     kr_conn=1
-    kr_hosts=1
+    kr_hosts=20
     kr_timeout=900
     jsluice_file_timeout=20
     gitleaks_timeout=300
@@ -421,7 +422,7 @@ PY
   fi
 
   if [[ -s "$extra_port_targets" ]] && command -v httpx >/dev/null 2>&1; then
-    local extra_http_rate=10
+    local extra_http_rate=20
     if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
       extra_http_rate=5
     fi

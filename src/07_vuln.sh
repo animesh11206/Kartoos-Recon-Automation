@@ -93,8 +93,8 @@ subzy_targets="${stage_tmp}/subzy_targets.txt"
 
 # Mode calibration
 nuclei_timeout=600
-nuclei_conc=15
-nuclei_rate_limit=20
+nuclei_conc=25
+nuclei_rate_limit=60
 nuclei_req_timeout=10
 nuclei_retries=1
 nuclei_max_extra_urls=30
@@ -109,8 +109,8 @@ subzy_conc=8
 case "$KARTOOS_MODE" in
   quick)
     nuclei_timeout=300
-    nuclei_conc=10
-    nuclei_rate_limit=15
+    nuclei_conc=25
+    nuclei_rate_limit=60
     nuclei_req_timeout=8
     nuclei_retries=1
     nuclei_max_extra_urls=0
@@ -118,8 +118,8 @@ case "$KARTOOS_MODE" in
     ;;
   standard)
     nuclei_timeout=600
-    nuclei_conc=15
-    nuclei_rate_limit=25
+    nuclei_conc=25
+    nuclei_rate_limit=60
     nuclei_req_timeout=10
     nuclei_retries=1
     nuclei_max_extra_urls=30
@@ -128,12 +128,12 @@ case "$KARTOOS_MODE" in
     nikto_req_timeout=8
     nikto_cmd_timeout=120
     subzy_timeout=180
-    subzy_conc=8
+    subzy_conc=12
     ;;
   deep)
     nuclei_timeout=1200
     nuclei_conc=25
-    nuclei_rate_limit=40
+    nuclei_rate_limit=60
     nuclei_req_timeout=12
     nuclei_retries=2
     nuclei_max_extra_urls=100
@@ -250,11 +250,15 @@ PY
       printf '%s\n' "$target" > "$seed_hosts"
     fi
     local fallback_httpx_timeout=300
+    local fallback_httpx_rate=25
     case "$KARTOOS_MODE" in
       quick) fallback_httpx_timeout=180 ;;
       deep) fallback_httpx_timeout=600 ;;
     esac
-    [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]] && fallback_httpx_timeout=600
+    if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
+      fallback_httpx_timeout=600
+      fallback_httpx_rate=5
+    fi
     local fallback_httpx_rc=0
     kartoos_ui_tool_start "httpx-fallback"
     local fallback_httpx_progress="${vuln_logs}/httpx_fallback_progress.log"
@@ -262,7 +266,7 @@ PY
     KARTOOS_TOOL_TIMEOUT="$fallback_httpx_timeout" \
     KARTOOS_PROGRESS_FILES="${stage_tmp}/fallback_httpx.txt|${fallback_httpx_progress}" \
     KARTOOS_PROGRESS_DETAIL_FILE="$fallback_httpx_progress" \
-    KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool httpx -l "$seed_hosts" -silent -stats -si 10 -nc -duc -no-stdin -t 5 -rl 5 -timeout 8 -retries 1 \
+    KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool httpx -l "$seed_hosts" -silent -stats -si 10 -nc -duc -no-stdin -t 5 -rl "$fallback_httpx_rate" -timeout 8 -retries 1 \
       > "${stage_tmp}/fallback_httpx.txt" 2>"$fallback_httpx_progress" || fallback_httpx_rc=$?
     grep -E '^https?://' "${stage_tmp}/fallback_httpx.txt" 2>/dev/null | sed 's/[[:space:]]*$//; s#/$##' | awk '!seen[$0]++' > "$web_targets" || true
     local fallback_web_count=0

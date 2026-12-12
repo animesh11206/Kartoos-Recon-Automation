@@ -67,7 +67,7 @@ _seed_ips_if_missing() {
 
   local dx_rc=0
   local dnsx_seed_progress="${stage_tmp}/dnsx_seed_progress.log"
-  local dnsx_seed_timeout=180 dnsx_seed_retries=2 dnsx_seed_query_timeout=3s dnsx_seed_threads=5 dnsx_seed_rate=10
+  local dnsx_seed_timeout=180 dnsx_seed_retries=2 dnsx_seed_query_timeout=3s dnsx_seed_threads=5 dnsx_seed_rate=20
   if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
     dnsx_seed_timeout=1200
     dnsx_seed_retries=1
@@ -270,7 +270,7 @@ _run_port_and_service_scan() {
   case "$KARTOOS_MODE" in
     quick)
       naabu_timeout=180
-      naabu_rate=15
+      naabu_rate=100
       nmap_timeout=150
       nmap_total_timeout=600
       naabu_mode_args=(-tp 100)
@@ -278,7 +278,7 @@ _run_port_and_service_scan() {
       ;;
     standard)
       naabu_timeout=360
-      naabu_rate=30
+      naabu_rate=100
       nmap_timeout=270
       nmap_total_timeout=7200
       naabu_mode_args=(-tp 1000)
@@ -286,7 +286,7 @@ _run_port_and_service_scan() {
       ;;
     deep)
       naabu_timeout=720
-      naabu_rate=60
+      naabu_rate=100
       nmap_timeout=510
       nmap_total_timeout=14400
       naabu_mode_args=(-tp full)

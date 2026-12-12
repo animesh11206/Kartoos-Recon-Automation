@@ -30,89 +30,91 @@ tool_failures=0
 _last_merge_summary="0 found (0 new)"
 KARTOOS_ACTIVE_PARALLEL_PIDS=()
 
-# Mode calibration for stage 1 discovery timeouts and permutation limits
+# Mode calibration for stage 1 discovery timeouts and permutation limits.
+# Normal profiles use useful aggregate request ceilings; quick mode saves time
+# by scanning fewer candidates, while --low-bandwidth retains strict caps.
 passive_tool_timeout=1200
 passive_tool_stall_timeout=180
 amass_timeout_mins=8
 amass_stall_timeout=300
-amass_dns_queries=50
+amass_dns_queries=100
 crt_timeout=120
 alterx_max_subs=0
 alterx_max_perms=150000
 alterx_timeout=1200
 alterx_dnsx_timeout=2400
-alterx_dnsx_rate=20
+alterx_dnsx_rate=75
 dns_bruteforce_timeout=1800
-dns_bruteforce_rate=20
+dns_bruteforce_rate=50
 dnsx_alive_timeout=1200
-dnsx_threads=10
-dnsx_rate=30
+dnsx_threads=100
+dnsx_rate=100
 dnsx_retry_count=2
 dnsx_query_timeout=3s
-httpx_alive_threads=10
+httpx_alive_threads=50
 httpx_alive_req_timeout=10
 httpx_alive_retries=1
 httpx_alive_timeout=1200
-httpx_alive_rate=15
+httpx_alive_rate=75
 
 case "$KARTOOS_MODE" in
   quick)
     passive_tool_timeout=600
     amass_timeout_mins=3
     amass_stall_timeout=180
-    amass_dns_queries=25
+    amass_dns_queries=100
     alterx_timeout=600
     alterx_max_subs=100
     # Keep quick permutation DNS work inside a short, measurable budget.
     # This is generated work, not a bundled wordlist scan.
     alterx_max_perms=300
     alterx_dnsx_timeout=120
-    alterx_dnsx_rate=8
+    alterx_dnsx_rate=100
     dns_bruteforce_timeout=600
-    dns_bruteforce_rate=10
+    dns_bruteforce_rate=100
     dnsx_alive_timeout=360
-    dnsx_threads=8
-    dnsx_rate=20
+    dnsx_threads=100
+    dnsx_rate=100
     dnsx_retry_count=1
     dnsx_query_timeout=2s
     httpx_alive_timeout=600
-    httpx_alive_rate=10
+    httpx_alive_rate=75
     ;;
   standard)
     passive_tool_timeout=1200
     amass_timeout_mins=8
     amass_stall_timeout=300
-    amass_dns_queries=50
+    amass_dns_queries=100
     alterx_timeout=1200
     alterx_max_subs=0
     alterx_max_perms=50000
     alterx_dnsx_timeout=2400
-    alterx_dnsx_rate=25
+    alterx_dnsx_rate=100
     dns_bruteforce_timeout=1200
-    dns_bruteforce_rate=25
+    dns_bruteforce_rate=100
     dnsx_alive_timeout=1200
-    dnsx_threads=10
-    dnsx_rate=40
+    dnsx_threads=100
+    dnsx_rate=100
     httpx_alive_timeout=1200
-    httpx_alive_rate=15
+    httpx_alive_rate=75
     ;;
   deep)
     passive_tool_timeout=1800
     amass_timeout_mins=15
     amass_stall_timeout=480
-    amass_dns_queries=75
+    amass_dns_queries=100
     alterx_timeout=1800
     alterx_max_subs=0
     alterx_max_perms=100000
     alterx_dnsx_timeout=2700
-    alterx_dnsx_rate=50
+    alterx_dnsx_rate=100
     dns_bruteforce_timeout=1800
-    dns_bruteforce_rate=60
+    dns_bruteforce_rate=100
     dnsx_alive_timeout=1800
-    dnsx_threads=15
-    dnsx_rate=60
+    dnsx_threads=100
+    dnsx_rate=100
     httpx_alive_timeout=1800
-    httpx_alive_rate=20
+    httpx_alive_rate=75
     ;;
 esac
 

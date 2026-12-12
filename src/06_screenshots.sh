@@ -168,7 +168,7 @@ PY
     fi
     head -n "$seed_limit" "$seed_hosts" > "${seed_hosts}.capped"
     mv -f "${seed_hosts}.capped" "$seed_hosts"
-    local seed_httpx_rate=10
+    local seed_httpx_rate=20
     if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
       seed_httpx_rate=5
     fi
@@ -201,27 +201,27 @@ PY
     fi
   fi
 
-  local max_shots=75 gw_threads=6 gw_page_timeout=15 gw_delay=2 gw_cmd_timeout=300
+  local max_shots=75 gw_threads=8 gw_page_timeout=15 gw_delay=1 gw_cmd_timeout=300
   case "$KARTOOS_MODE" in
     quick)
       max_shots=25
-      gw_threads=4
+      gw_threads=8
       gw_page_timeout=12
       gw_delay=1
       gw_cmd_timeout=120
       ;;
     standard)
       max_shots=75
-      gw_threads=6
+      gw_threads=8
       gw_page_timeout=15
-      gw_delay=2
+      gw_delay=1
       gw_cmd_timeout=300
       ;;
     deep)
       max_shots=200
       gw_threads=8
       gw_page_timeout=20
-      gw_delay=3
+      gw_delay=1
       gw_cmd_timeout=600
       ;;
   esac

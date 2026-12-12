@@ -64,30 +64,30 @@ trap _cleanup_05_httpx EXIT
 
 # Mode calibration for post-crawl httpx verification
 max_probe_targets=10000
-httpx_threads=40
-httpx_rate_limit=100
+httpx_threads=60
+httpx_rate_limit=150
 httpx_req_timeout=8
 httpx_cmd_timeout=480
 
 case "$KARTOOS_MODE" in
   quick)
     max_probe_targets=2000
-    httpx_threads=25
-    httpx_rate_limit=50
+    httpx_threads=60
+    httpx_rate_limit=150
     httpx_req_timeout=6
     httpx_cmd_timeout=240
     ;;
   standard)
     max_probe_targets=10000
-    httpx_threads=40
-    httpx_rate_limit=100
+    httpx_threads=60
+    httpx_rate_limit=150
     httpx_req_timeout=8
     httpx_cmd_timeout=480
     ;;
   deep)
     max_probe_targets=50000
     httpx_threads=60
-    httpx_rate_limit=200
+    httpx_rate_limit=150
     httpx_req_timeout=10
     httpx_cmd_timeout=900
     ;;
