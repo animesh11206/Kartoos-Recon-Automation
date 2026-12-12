@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=src/lib/flags.sh
 source "${SCRIPT_DIR}/lib/flags.sh"
 
-init_kartoos_stage "04_crawling" "Crawling, JS/secrets, fuzzing, VHost & API discovery" "$@" || exit $?
+init_kartoos_stage "04_crawling" "Crawling, JS/secrets, VHosts, paths & API discovery" "$@" || exit $?
 
 target="${KARTOOS_TARGET_ASCII:-$KARTOOS_TARGET}"
 target_re="$(printf '%s' "$target" | sed 's/[.[\*^$()+?{}|]/\\&/g')"
@@ -55,6 +55,7 @@ katana_errors="${urls_logs}/katana_errors.log"
 katana_urls="${urls_logs}/katana_urls.txt"
 katana_forms="${urls_logs}/katana_forms.txt"
 katana_tech="${urls_logs}/katana_tech.txt"
+katana_details="${urls_logs}/katana_details.txt"
 
 gau_urls="${urls_logs}/gau.txt"
 gau_errors="${urls_logs}/gau_errors.log"
@@ -86,6 +87,8 @@ secrets_summary="${js_root}/all_secrets.txt"
 
 ffuf_vhosts_jsonl="${content_logs}/ffuf_vhosts.jsonl"
 ffuf_vhosts_txt="${content_dir}/all_vhosts.txt"
+ffuf_directories_jsonl="${content_logs}/ffuf_directories.jsonl"
+ffuf_directories_txt="${content_dir}/all_paths.txt"
 
 x8_targets_file="${urls_logs}/x8_targets.txt"
 x8_params_json="${urls_logs}/x8_params.json"
@@ -104,6 +107,7 @@ graphql_cop_summary="${content_dir}/all_graphql_issues.txt"
 : > "$katana_urls"
 : > "$katana_forms"
 : > "$katana_tech"
+: > "$katana_details"
 : > "$gau_urls"
 : > "$hist_merged"
 : > "$all_urls_raw"
@@ -129,6 +133,8 @@ printf '[]\n' > "$gitleaks_json"
 : > "$secrets_summary"
 : > "$ffuf_vhosts_jsonl"
 : > "$ffuf_vhosts_txt"
+: > "$ffuf_directories_jsonl"
+: > "$ffuf_directories_txt"
 : > "$x8_targets_file"
 printf '[]\n' > "$x8_params_json"
 : > "$x8_params_txt"
@@ -149,6 +155,7 @@ js_dl_count=0
 js_ep_count=0
 secrets_count=0
 vhost_hit_count=0
+directory_hit_count=0
 x8_param_count=0
 kr_route_count=0
 gql_issue_count=0
@@ -184,10 +191,8 @@ vhost_origins="${stage_tmp}/vhost_origins.txt"
 : > "$scope_domains"
 : > "$vhost_origins"
 
-# Mode calibration: quick shrinks wordlists & crawl depth; standard & deep keep identical full wordlists.
-vhosts_slice_limit=0
-params_slice_limit=0
-kr_schema_limit=0
+# Mode calibration: all profiles use the full recommended wordlists; profile
+# differences come from target counts, rate limits, and crawl depth.
 max_katana_targets=100
 katana_ext_filter="css,png,jpg,jpeg,gif,svg,ico,woff,woff2,ttf,eot,otf,mp4,mp3,webp,pdf,zip,gz,tar"
 katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 8 -p 5 -rl 50 -timeout 6 -retry 1 -ct 4m)
@@ -199,12 +204,14 @@ max_js_download=300
 xnl_timeout=240
 trufflehog_timeout=180
 max_vhost_origins=8
+max_directory_hosts=8
 max_x8_urls=20
 max_kr_hosts=15
 max_gql_leads=10
 ffuf_threads=5
 ffuf_rate=5
 ffuf_vhost_maxtime=420
+ffuf_directory_maxtime=240
 x8_conc=1
 x8_per_url_timeout=90
 kr_conn=1
@@ -216,9 +223,6 @@ gitleaks_timeout=180
 
 case "$KARTOOS_MODE" in
   quick)
-    vhosts_slice_limit=500
-    params_slice_limit=500
-    kr_schema_limit=150
     max_katana_targets=30
     katana_args=(-d 3 -jc -kf robotstxt -fsu -mdp 150 -ob -or -ef "$katana_ext_filter" -j -c 5 -p 3 -rl 20 -timeout 5 -retry 0 -ct 2m)
     katana_hard_timeout=150
@@ -228,12 +232,14 @@ case "$KARTOOS_MODE" in
     xnl_timeout=120
     trufflehog_timeout=90
     max_vhost_origins=3
+    max_directory_hosts=3
     max_x8_urls=5
     max_kr_hosts=5
     max_gql_leads=5
     ffuf_threads=2
     ffuf_rate=3
     ffuf_vhost_maxtime=90
+    ffuf_directory_maxtime=90
     x8_conc=1
     x8_per_url_timeout=45
     kr_conn=1
@@ -243,9 +249,6 @@ case "$KARTOOS_MODE" in
     gitleaks_timeout=90
     ;;
   standard)
-    vhosts_slice_limit=0
-    params_slice_limit=0
-    kr_schema_limit=0
     max_katana_targets=100
     katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 8 -p 5 -rl 50 -timeout 6 -retry 1 -ct 4m)
     katana_hard_timeout=270
@@ -255,12 +258,14 @@ case "$KARTOOS_MODE" in
     xnl_timeout=240
     trufflehog_timeout=180
     max_vhost_origins=8
+    max_directory_hosts=8
     max_x8_urls=20
     max_kr_hosts=15
     max_gql_leads=10
     ffuf_threads=5
     ffuf_rate=5
     ffuf_vhost_maxtime=420
+    ffuf_directory_maxtime=240
     x8_conc=1
     x8_per_url_timeout=90
     kr_conn=1
@@ -270,9 +275,6 @@ case "$KARTOOS_MODE" in
     gitleaks_timeout=180
     ;;
   deep)
-    vhosts_slice_limit=0
-    params_slice_limit=0
-    kr_schema_limit=0
     max_katana_targets=250
     katana_args=(-d 5 -jc -kf all -fx -td -fsu -mdp 600 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 100 -timeout 8 -retry 1 -ct 6m)
     katana_hard_timeout=400
@@ -282,12 +284,14 @@ case "$KARTOOS_MODE" in
     xnl_timeout=360
     trufflehog_timeout=300
     max_vhost_origins=20
+    max_directory_hosts=20
     max_x8_urls=50
     max_kr_hosts=40
     max_gql_leads=20
     ffuf_threads=8
     ffuf_rate=10
     ffuf_vhost_maxtime=600
+    ffuf_directory_maxtime=300
     x8_conc=1
     x8_per_url_timeout=120
     kr_conn=1
@@ -302,6 +306,7 @@ if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   max_katana_targets=20
   max_js_download=25
   max_vhost_origins=2
+  max_directory_hosts=2
   max_x8_urls=2
   max_kr_hosts=2
   max_gql_leads=2
@@ -525,50 +530,11 @@ PY
 _prepare_wordlist_clean() {
   local src="$1"
   local dst="$2"
-  local limit="$3"
   if [[ ! -s "$src" ]]; then
     return 1
   fi
-  if (( limit > 0 )); then
-    tr -d '\r' < "$src" | sed '/^[[:space:]]*$/d; /^[[:space:]]*#/d' | head -n "$limit" > "$dst"
-  else
-    tr -d '\r' < "$src" | sed '/^[[:space:]]*$/d; /^[[:space:]]*#/d' > "$dst"
-  fi
+  tr -d '\r' < "$src" | sed '/^[[:space:]]*$/d; /^[[:space:]]*#/d' > "$dst"
   [[ -s "$dst" ]]
-}
-
-_prepare_kiterunner_kite() {
-  local src_kite="$1"
-  local dst_kite="$2"
-  local limit="$3"
-
-  if [[ ! -s "$src_kite" ]]; then
-    return 1
-  fi
-  if (( limit <= 0 )); then
-    printf '%s' "$src_kite"
-    return 0
-  fi
-
-  local tmp_json="${stage_tmp}/kr_all.json"
-  local tmp_sub="${stage_tmp}/kr_sub.json"
-  if kr kb convert "$src_kite" "$tmp_json" >/dev/null 2>&1 && [[ -s "$tmp_json" ]]; then
-    if python3 - "$tmp_json" "$tmp_sub" "$limit" <<'PY' >/dev/null 2>&1; then
-import json, sys
-arr = json.load(open(sys.argv[1], "r", encoding="utf-8"))
-limit = int(sys.argv[3])
-with open(sys.argv[2], "w", encoding="utf-8") as fh:
-    json.dump(arr[:limit], fh)
-PY
-      if kr kb compile "$tmp_sub" "$dst_kite" >/dev/null 2>&1 && [[ -s "$dst_kite" ]]; then
-        printf '%s' "$dst_kite"
-        return 0
-      fi
-    fi
-  fi
-
-  printf '%s' "$src_kite"
-  return 0
 }
 
 _run_katana() {
@@ -596,6 +562,60 @@ _run_katana() {
         select(.response.technologies != null and (.response.technologies | length) > 0) |
         "\(.request.endpoint // "-") -> \((.response.technologies // []) | join(", "))"
       ' "$katana_jsonl" 2>/dev/null || true) | sort -u > "$katana_tech" || true
+
+    python3 - "$katana_jsonl" "$katana_details" <<'PY'
+import json, sys
+
+source, output = sys.argv[1:3]
+rows = set()
+with open(source, "r", encoding="utf-8", errors="ignore") as fh:
+    for line in fh:
+        try:
+            item = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(item, dict):
+            continue
+        request = item.get("request") or {}
+        response = item.get("response") or {}
+        if not isinstance(request, dict) or not isinstance(response, dict):
+            continue
+        endpoint = " ".join(str(request.get("endpoint") or "").split())
+        if not endpoint.startswith(("http://", "https://")):
+            continue
+        method = " ".join(str(request.get("method") or "GET").split()).upper()
+        status = response.get("status_code") or "-"
+        headers = response.get("headers") or {}
+        if not isinstance(headers, dict):
+            headers = {}
+        content_type = headers.get("content_type") or headers.get("Content-Type") or ""
+        content_length = response.get("content_length")
+        technologies = response.get("technologies") or []
+        if isinstance(technologies, str):
+            technologies = [technologies]
+        fields = []
+        source_url = item.get("source") or request.get("source")
+        tag = item.get("tag") or request.get("tag")
+        attribute = item.get("attribute") or request.get("attribute")
+        if source_url:
+            fields.append("source=" + " ".join(str(source_url).split()))
+        if tag:
+            fields.append("tag=" + " ".join(str(tag).split()))
+        if attribute:
+            fields.append("attribute=" + " ".join(str(attribute).split()))
+        if content_type:
+            fields.append("type=" + " ".join(str(content_type).split()))
+        if content_length is not None:
+            fields.append("bytes=" + str(content_length))
+        found_tech = sorted({" ".join(str(value).split()) for value in technologies if str(value).strip()})
+        if found_tech:
+            fields.append("tech=" + ",".join(found_tech))
+        rows.add(f"[{status}] [{method}] {endpoint}" + (" | " + " | ".join(fields) if fields else ""))
+
+with open(output, "w", encoding="utf-8") as fh:
+    for row in sorted(rows):
+        fh.write(row + "\n")
+PY
   fi
 
   if [[ -s "$katana_urls" ]]; then
@@ -1367,10 +1387,10 @@ PY
 }
 
 _run_ffuf_vhosts() {
-  local vhost_src="${KARTOOS_WORDLISTS}/virtual hosts.txt"
+  local vhost_src="${KARTOOS_WORDLISTS}/subdomain discovery.txt"
   local vhost_wl="${stage_tmp}/vhosts_wordlist.txt"
 
-  if [[ ! -s "$vhost_origins" ]] || ! _prepare_wordlist_clean "$vhost_src" "$vhost_wl" "$vhosts_slice_limit"; then
+  if [[ ! -s "$vhost_origins" ]] || ! _prepare_wordlist_clean "$vhost_src" "$vhost_wl"; then
     kartoos_ui_tool_skip "ffuf-vhosts"
     return 0
   fi
@@ -1408,7 +1428,7 @@ _run_ffuf_vhosts() {
   done < "$vhost_origins"
 
   if [[ -s "$ffuf_vhosts_jsonl" ]]; then
-    (jq -r --arg dom "$target" 'select(.host != null or (.input.FUZZ // "") != "") | "\(.host // ("\(.input.FUZZ).\($dom)")) -> \(.origin_url // .url // "-") [status:\(.status // "-"), len:\(.length // 0)]"' \
+    (jq -r --arg dom "$target" 'select(.host != null or (.input.FUZZ // "") != "") | "\(.host // ("\(.input.FUZZ).\($dom)")) -> \(.origin_url // .url // "-") [status:\(.status // "-"), len:\(.length // 0), words:\(.words // 0), lines:\(.lines // 0)]"' \
       "$ffuf_vhosts_jsonl" 2>/dev/null || true) | sort -u > "$ffuf_vhosts_txt"
     vhost_hit_count="$(wc -l < "$ffuf_vhosts_txt" | tr -d '[:space:]')"
   fi
@@ -1423,6 +1443,115 @@ _run_ffuf_vhosts() {
     kartoos_ui_tool_fail "ffuf-vhosts" "partial: ${vhost_hit_count} found"
   else
     kartoos_ui_tool_done "ffuf-vhosts" "${vhost_hit_count} found"
+  fi
+}
+
+_run_ffuf_directories() {
+  local dir_src="${KARTOOS_WORDLISTS}/web directory discovery.txt"
+  local dir_wl="${stage_tmp}/directory_wordlist.txt"
+  local dir_targets="${stage_tmp}/ffuf_directory_targets.txt"
+  local max_dir_targets="$max_directory_hosts"
+
+  if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 && "$max_dir_targets" -gt 2 ]]; then
+    max_dir_targets=2
+  fi
+  if ! _prepare_wordlist_clean "$dir_src" "$dir_wl"; then
+    kartoos_ui_tool_skip "ffuf-directories"
+    return 0
+  fi
+
+  # Fuzz each discovered web origin once, at its root, rather than spending
+  # target slots on multiple crawled paths from the same host.
+  python3 - "$live_http_urls" "$dir_targets" "$max_dir_targets" <<'PY'
+import sys, urllib.parse
+
+source, output, limit_s = sys.argv[1:4]
+limit = int(limit_s)
+seen = set()
+targets = []
+try:
+    with open(source, "r", encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            raw = line.strip()
+            if not raw:
+                continue
+            try:
+                parsed = urllib.parse.urlsplit(raw)
+                if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                    continue
+                origin = urllib.parse.urlunsplit((parsed.scheme.lower(), parsed.netloc, "", "", ""))
+            except ValueError:
+                continue
+            key = origin.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            targets.append(origin)
+            if len(targets) >= limit:
+                break
+except FileNotFoundError:
+    pass
+
+with open(output, "w", encoding="utf-8") as out:
+    for target in targets:
+        out.write(target + "\n")
+PY
+
+  if [[ ! -s "$dir_targets" ]]; then
+    kartoos_ui_tool_skip "ffuf-directories"
+    return 0
+  fi
+
+  kartoos_ui_tool_start "ffuf-directories"
+  local scanned=0 succeeded=0 ffuf_interrupted=0 ffuf_timed_out=0 ffuf_failed=0
+  local ffuf_hard_timeout=$((ffuf_directory_maxtime + 30))
+  while IFS= read -r root_url; do
+    [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && { ffuf_interrupted=1; break; }
+    [[ -z "$root_url" ]] && continue
+    (( scanned >= max_dir_targets )) && break
+    scanned=$((scanned + 1))
+    local out_part="${stage_tmp}/ffuf_directory_${scanned}.json"
+    local ff_rc=0
+    _kartoos_run_controlled timeout -k 3 "$ffuf_hard_timeout" ffuf -u "${root_url%/}/FUZZ" -w "$dir_wl" \
+      -ac -sf -se -s -noninteractive -json -t "$ffuf_threads" -rate "$ffuf_rate" \
+      -timeout 10 -maxtime-job "$ffuf_directory_maxtime" -o "$out_part" \
+      </dev/null >/dev/null 2>&1 || ff_rc=$?
+    if kartoos_tool_was_interrupted "$ff_rc"; then
+      ffuf_interrupted=1
+      if [[ -s "$out_part" ]]; then
+        (jq -c --arg root "$root_url" '.results[]? // empty | . + {root_url: $root}' "$out_part" 2>/dev/null || true) >> "$ffuf_directories_jsonl"
+      fi
+      break
+    elif [[ "$ff_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$ff_rc"; then
+      if [[ "$ff_rc" -eq 0 ]]; then
+        succeeded=$((succeeded + 1))
+      else
+        ffuf_timed_out=1
+      fi
+      if [[ -s "$out_part" ]]; then
+        (jq -c --arg root "$root_url" '.results[]? // empty | . + {root_url: $root}' "$out_part" 2>/dev/null || true) >> "$ffuf_directories_jsonl"
+      fi
+    else
+      ffuf_failed=1
+    fi
+  done < "$dir_targets"
+
+  if [[ -s "$ffuf_directories_jsonl" ]]; then
+    (jq -r 'select(.url != null) | "\(.url) [status:\(.status // "-") len:\(.length // 0) words:\(.words // 0) lines:\(.lines // 0)]"' \
+      "$ffuf_directories_jsonl" 2>/dev/null || true) | sort -u > "$ffuf_directories_txt"
+    directory_hit_count="$(wc -l < "$ffuf_directories_txt" | tr -d '[:space:]')"
+  fi
+
+  if [[ "$ffuf_interrupted" -eq 1 ]]; then
+    kartoos_ui_tool_skip "ffuf-directories" "Ctrl+C"
+  elif [[ "$ffuf_timed_out" -eq 1 ]]; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_timeout "ffuf-directories" "partial: ${directory_hit_count} paths"
+  elif [[ "$ffuf_failed" -eq 1 ]] || (( scanned > 0 && succeeded == 0 )); then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "ffuf-directories" "partial: ${directory_hit_count} paths"
+  else
+    kartoos_ui_tool_done "ffuf-directories" "${directory_hit_count} paths"
   fi
 }
 
@@ -1513,7 +1642,7 @@ with open(out_qparams, "w", encoding="utf-8") as op:
         op.write(p_name + "\n")
 PY
 
-  if [[ ! -s "$x8_targets_file" ]] || ! _prepare_wordlist_clean "$params_src" "$params_wl" "$params_slice_limit"; then
+  if [[ ! -s "$x8_targets_file" ]] || ! _prepare_wordlist_clean "$params_src" "$params_wl"; then
     kartoos_ui_tool_skip "x8"
     [[ -s "$url_params_file" ]] && sort -u "$url_params_file" > "$all_params_file"
     return 0
@@ -1632,8 +1761,9 @@ _run_kiterunner_api() {
     return 0
   fi
 
-  local kr_kite
-  kr_kite="$(_prepare_kiterunner_kite "$kr_src" "${stage_tmp}/quick_routes.kite" "$kr_schema_limit")"
+  # Assetnote's precompiled routes-small.kite is already purpose-built for
+  # API route discovery; use it whole for every profile.
+  local kr_kite="$kr_src"
 
   local kr_raw="${stage_tmp}/kr_raw.jsonl"
   local kr_rc=0
@@ -1668,11 +1798,11 @@ _run_kiterunner_api() {
 _consolidate_surface_and_graphql() {
   # Consolidate all URLs, API endpoints, and GraphQL leads using source JS origin mapping first.
   python3 - \
-    "$all_urls_file" "$js_endpoints_map" "$js_endpoints_file" "$kr_api_jsonl" "$live_http_urls" \
+    "$all_urls_file" "$js_endpoints_map" "$js_endpoints_file" "$kr_api_jsonl" "$live_http_urls" "$ffuf_directories_jsonl" \
     "$api_endpoints_file" "$graphql_leads_file" <<'PY'
 import json, re, sys, urllib.parse
 
-(all_urls_p, js_map_p, js_eps_p, kr_p, live_p, out_api_p, out_gql_p) = sys.argv[1:8]
+(all_urls_p, js_map_p, js_eps_p, kr_p, live_p, ffuf_paths_p, out_api_p, out_gql_p) = sys.argv[1:9]
 
 api_re = re.compile(
     r"(?:/api(?:/|$)|/v[0-9]+(?:/|$)|/rest(?:/|$)|/graphql|/graphiql|/gql(?:$|[/?#])|"
@@ -1768,6 +1898,19 @@ try:
 except FileNotFoundError:
     pass
 
+# 5. FFUF directory and file discoveries from the recommended path list.
+try:
+    with open(ffuf_paths_p, "r", encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            try:
+                item = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(item, dict):
+                ingest_url(item.get("url") or "", False)
+except FileNotFoundError:
+    pass
+
 if all_candidates:
     seen = set()
     ordered_all = []
@@ -1808,19 +1951,19 @@ PY
     if kartoos_tool_was_interrupted "$gql_rc"; then
       gql_interrupted=1
       if [[ -s "$part_out" ]] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d, list)' "$part_out" >/dev/null 2>&1; then
-        gql_parts+=("$part_out")
+        gql_parts+=("${part_out}|${gql_url}")
       fi
       break
     elif kartoos_tool_was_timed_out "$gql_rc"; then
       gql_timed_out=1
       if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d, list)' "$part_out" >/dev/null 2>&1; then
         succeeded=$((succeeded + 1))
-        gql_parts+=("$part_out")
+        gql_parts+=("${part_out}|${gql_url}")
       fi
     elif [[ "$gql_rc" -eq 0 || "$gql_rc" -eq 1 ]]; then
       if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d, list)' "$part_out" >/dev/null 2>&1; then
         succeeded=$((succeeded + 1))
-        gql_parts+=("$part_out")
+        gql_parts+=("${part_out}|${gql_url}")
       fi
     fi
   done < "$graphql_leads_file"
@@ -1833,7 +1976,8 @@ out_json, out_txt = sys.argv[1:3]
 parts = sys.argv[3:]
 merged = []
 summary = []
-for p in parts:
+for part in parts:
+    p, target = part.rsplit("|", 1)
     try:
         items = json.load(open(p, "r", encoding="utf-8"))
     except Exception:
@@ -1842,12 +1986,17 @@ for p in parts:
         continue
     for item in items:
         if isinstance(item, dict):
+            item["target"] = target
             merged.append(item)
             if item.get("result") is True:
                 sev = item.get("severity") or "INFO"
                 title = item.get("title") or "finding"
-                imp = item.get("impact") or ""
-                summary.append(f"[{sev}] {title} ({imp})")
+                impact = " ".join(str(item.get("impact") or "").split())
+                description = " ".join(str(item.get("description") or "").split())
+                detail = f" ({impact})" if impact else ""
+                if description:
+                    detail += f" | {description[:240]}"
+                summary.append(f"[{sev}] {title} -> {target}{detail}")
 
 with open(out_json, "w", encoding="utf-8") as fj:
     json.dump(merged, fj, indent=2)
@@ -1881,8 +2030,8 @@ _partition_stage4_by_host() {
     "$gau_urls" "$hist_merged" \
     "$js_urls_file" "$js_endpoints_file" "$js_endpoints_map" \
     "$x8_targets_file" "$x8_params_txt" "$secrets_summary" "$js_manifest" \
-    "$ffuf_vhosts_txt" \
-    "$kr_api_routes" "$api_endpoints_file" "$graphql_leads_file" <<'PY'
+    "$ffuf_vhosts_txt" "$ffuf_directories_txt" \
+    "$kr_api_routes" "$api_endpoints_file" "$graphql_leads_file" "$graphql_cop_summary" <<'PY'
 import os, re, sys, urllib.parse
 
 (
@@ -1891,9 +2040,9 @@ import os, re, sys, urllib.parse
     gau_p, hist_p,
     js_urls_p, js_eps_p, js_map_p,
     x8_targets_p, x8_params_p, secrets_p, manifest_p,
-    ffuf_vhosts_p,
-    kr_p, api_p, gql_p
-) = sys.argv[1:23]
+    ffuf_vhosts_p, ffuf_directories_p,
+    kr_p, api_p, gql_p, gql_issues_p
+) = sys.argv[1:25]
 
 target_l = target.strip().lower()
 scope = set()
@@ -2033,8 +2182,14 @@ for ln in read_lines(ffuf_vhosts_p):
         if in_scope(vh):
             vhost_map.setdefault(vh, []).append(ln)
 write_grouped(content_hosts_dir, "vhosts.txt", vhost_map)
+path_map = {}
+for ln in read_lines(ffuf_directories_p):
+    for h in hosts_in_line(ln):
+        path_map.setdefault(h, []).append(ln)
+write_grouped(content_hosts_dir, "paths.txt", path_map)
 write_grouped(content_hosts_dir, "api_endpoints.txt", group_url_file(api_p))
 write_grouped(content_hosts_dir, "graphql_leads.txt", group_url_file(gql_p))
+write_grouped(content_hosts_dir, "graphql_issues.txt", group_line_by_urls(gql_issues_p))
 
 # 3. javascript/hosts/<host>/
 write_grouped(js_hosts_dir, "js_endpoints.txt", js_map_by_src)
@@ -2074,6 +2229,7 @@ _run_historical_urls
 _run_uro_dedup
 _run_js_pipeline
 _run_ffuf_vhosts
+_run_ffuf_directories
 _run_x8_params
 _run_kiterunner_api
 _consolidate_surface_and_graphql
@@ -2084,6 +2240,6 @@ final_api_count=0
 [[ -s "$all_urls_file" ]] && final_url_count="$(wc -l < "$all_urls_file" | tr -d '[:space:]')"
 [[ -s "$api_endpoints_file" ]] && final_api_count="$(wc -l < "$api_endpoints_file" | tr -d '[:space:]')"
 
-_kartoos_append_log "[04_crawling] Summary: urls=${final_url_count}, js=${js_dl_count} (ep=${js_ep_count}, secrets=${secrets_count}), vhosts=${vhost_hit_count}, x8=${x8_param_count}, api=${final_api_count}, gql=${gql_issue_count} (${tool_failures} error(s))"
+_kartoos_append_log "[04_crawling] Summary: urls=${final_url_count}, js=${js_dl_count} (ep=${js_ep_count}, secrets=${secrets_count}), vhosts=${vhost_hit_count}, paths=${directory_hit_count}, x8=${x8_param_count}, api=${final_api_count}, gql=${gql_issue_count} (${tool_failures} error(s))"
 
-kartoos_finish_stage "04_crawling" "${final_url_count} urls, ${js_ep_count} js-ep, ${final_api_count} api" "$tool_failures" || exit $?
+kartoos_finish_stage "04_crawling" "${final_url_count} urls, ${js_ep_count} js-ep, ${vhost_hit_count} vhosts, ${directory_hit_count} paths, ${final_api_count} api" "$tool_failures" || exit $?

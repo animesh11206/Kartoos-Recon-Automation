@@ -41,7 +41,6 @@ alterx_dnsx_timeout=2400
 alterx_dnsx_rate=20
 dns_bruteforce_timeout=1800
 dns_bruteforce_rate=20
-dns_bruteforce_word_limit=25000
 dnsx_alive_timeout=1200
 dnsx_threads=10
 dnsx_rate=30
@@ -60,7 +59,6 @@ case "$KARTOOS_MODE" in
     alterx_dnsx_rate=12
     dns_bruteforce_timeout=600
     dns_bruteforce_rate=10
-    dns_bruteforce_word_limit=10000
     dnsx_alive_timeout=600
     dnsx_threads=8
     dnsx_rate=20
@@ -78,7 +76,6 @@ case "$KARTOOS_MODE" in
     alterx_dnsx_rate=25
     dns_bruteforce_timeout=1200
     dns_bruteforce_rate=25
-    dns_bruteforce_word_limit=25000
     dnsx_alive_timeout=1200
     dnsx_threads=10
     dnsx_rate=40
@@ -96,7 +93,6 @@ case "$KARTOOS_MODE" in
     alterx_dnsx_rate=50
     dns_bruteforce_timeout=1800
     dns_bruteforce_rate=60
-    dns_bruteforce_word_limit=50000
     dnsx_alive_timeout=1800
     dnsx_threads=15
     dnsx_rate=60
@@ -116,7 +112,6 @@ if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   alterx_dnsx_rate=3
   dns_bruteforce_timeout=3600
   dns_bruteforce_rate=3
-  dns_bruteforce_word_limit=5000
   dnsx_alive_timeout=2700
   dnsx_threads=2
   dnsx_rate=8
@@ -297,58 +292,77 @@ _run_passive_subdomains() {
     kartoos_ui_tool_skip "github-subdomains" "GitHub token not configured"
   fi
 
-  local crt_json="${stage_tmp}/crtsh.json"
-  local crt_http_status="${stage_tmp}/crtsh_http_status.txt"
+  local crt_json crt_http_status
+  local crt_query_names="${stage_tmp}/crtsh_query_names.txt"
   local crt_out="${sub_logs}/crtsh.txt"
   local crt_diag="${stage_tmp}/crtsh_error.log"
-  local crt_rc=0
-  local crt_http_code="unknown"
-  local crt_json_ok=0
+  local crt_rc=0 crt_query_failed=0 crt_wildcard_found=0
+  local crt_query_index=0 crt_query
   local crt_try_fallback=0
   local crt_diag_ref="no diagnostic details captured"
   kartoos_ui_tool_start "crt.sh"
-  : > "$crt_json"
-  _kartoos_run_controlled curl -fsSL --connect-timeout 15 --max-time "$crt_timeout" --retry 1 --retry-delay 2 --retry-max-time 15 \
-    --retry-connrefused --get --data-urlencode "q=%.${target}" --data-urlencode "output=json" --data-urlencode "deduplicate=Y" \
-    -H "Accept: application/json" -A "Kartoos-Recon-Automation/1.0" \
-    "https://crt.sh/" -o "$crt_json" -w '%{http_code}\n' >"$crt_http_status" 2>"$crt_diag" || crt_rc=$?
-  if [[ -s "$crt_http_status" ]]; then
-    crt_http_code="$(tail -n 1 "$crt_http_status" 2>/dev/null || true)"
-    [[ -n "$crt_http_code" ]] || crt_http_code="unknown"
-  fi
-  if jq -e 'type == "array"' "$crt_json" >/dev/null 2>>"$crt_diag"; then
-    crt_json_ok=1
-  fi
-  if kartoos_tool_was_interrupted "$crt_rc"; then
-    : > "$crt_out"
-    kartoos_ui_tool_skip "crt.sh" "Ctrl+C"
-  elif [[ "$crt_json_ok" -eq 1 ]]; then
-    jq -r '.[]? | .name_value? // empty' "$crt_json" 2>>"$crt_diag" \
-      | tr '[:space:]' '\n' \
-      | _normalize_subs \
-      | sort -u > "$crt_out" || true
-    if [[ -s "$crt_out" ]]; then
-      _merge_subs_file "$crt_out" "crt.sh"
-      if kartoos_tool_was_timed_out "$crt_rc" || [[ "$crt_rc" -eq 28 ]]; then
-        tool_failures=$((tool_failures + 1))
-        kartoos_ui_tool_timeout "crt.sh" "partial: $_last_merge_summary"
-      elif [[ "$crt_rc" -ne 0 ]]; then
-        tool_failures=$((tool_failures + 1))
-        kartoos_ui_tool_fail "crt.sh"
-      else
-        kartoos_ui_tool_done "crt.sh" "$_last_merge_summary"
+  : > "$crt_out"
+  : > "$crt_query_names"
+  for crt_query in "$target" "%.${target}"; do
+    crt_query_index=$((crt_query_index + 1))
+    crt_json="${stage_tmp}/crtsh_${crt_query_index}.json"
+    crt_http_status="${stage_tmp}/crtsh_http_status_${crt_query_index}.txt"
+    local crt_query_rc=0 crt_query_http="unknown"
+    : > "$crt_json"
+    : > "$crt_http_status"
+    _kartoos_run_controlled curl -fsSL --connect-timeout 15 --max-time "$crt_timeout" --retry 1 --retry-delay 2 --retry-max-time 15 \
+      --retry-connrefused --get --data-urlencode "q=${crt_query}" --data-urlencode "output=json" --data-urlencode "deduplicate=Y" \
+      -H "Accept: application/json" -A "Kartoos-Recon-Automation/1.0" \
+      "https://crt.sh/" -o "$crt_json" -w '%{http_code}\n' >"$crt_http_status" 2>>"$crt_diag" || crt_query_rc=$?
+    if [[ -s "$crt_http_status" ]]; then
+      crt_query_http="$(tail -n 1 "$crt_http_status" 2>/dev/null || true)"
+      [[ -n "$crt_query_http" ]] || crt_query_http="unknown"
+    fi
+    crt_rc="$crt_query_rc"
+
+    if kartoos_tool_was_interrupted "$crt_query_rc"; then
+      break
+    elif jq -e 'type == "array"' "$crt_json" >/dev/null 2>>"$crt_diag"; then
+      local crt_one_query_names="${stage_tmp}/crtsh_names_${crt_query_index}.txt"
+      jq -r '.[]? | .name_value? // empty' "$crt_json" 2>>"$crt_diag" \
+        | tr '[:space:]' '\n' \
+        | _normalize_subs \
+        | sort -u > "$crt_one_query_names" || true
+      if [[ -s "$crt_one_query_names" ]]; then
+        cat "$crt_one_query_names" >> "$crt_query_names"
+        [[ "$crt_query" == "%.${target}" ]] && crt_wildcard_found=1
+      elif [[ "$crt_query" == "%.${target}" ]]; then
+        kartoos_log "crt.sh" "wildcard query returned valid JSON with no matching subdomains for ${target}"
+      fi
+      if [[ "$crt_query_rc" -ne 0 ]]; then
+        crt_query_failed=1
+        kartoos_log "crt.sh" "query ${crt_query} returned HTTP ${crt_query_http} with curl exit ${crt_query_rc}; retained any parsed names"
       fi
     else
-      kartoos_log "crt.sh" "valid JSON returned no names matching ${target}; trying Cert Spotter fallback"
-      crt_try_fallback=1
+      crt_query_failed=1
+      kartoos_log "crt.sh" "query ${crt_query} failed (HTTP ${crt_query_http}, curl exit ${crt_query_rc}); trying fallback"
     fi
+  done
+  local crt_merged="${stage_tmp}/crtsh_merged.txt"
+  sort -u "$crt_query_names" > "$crt_merged"
+  mv -f "$crt_merged" "$crt_out"
+
+  if kartoos_tool_was_interrupted "$crt_rc"; then
+    _merge_subs_file "$crt_out" "crt.sh"
+    kartoos_ui_tool_skip "crt.sh" "Ctrl+C"
+  elif [[ "$crt_wildcard_found" -eq 0 || "$crt_query_failed" -eq 1 ]]; then
+    if [[ "$crt_wildcard_found" -eq 0 ]]; then
+      kartoos_log "crt.sh" "no subdomain names returned for %.${target}; trying Cert Spotter fallback"
+    fi
+    crt_try_fallback=1
+  elif [[ -s "$crt_out" ]]; then
+    _merge_subs_file "$crt_out" "crt.sh"
+    kartoos_ui_tool_done "crt.sh" "apex and wildcard: $_last_merge_summary"
   else
-    kartoos_log "crt.sh" "primary request failed (HTTP ${crt_http_code}, curl exit ${crt_rc}); trying Cert Spotter fallback"
     crt_try_fallback=1
   fi
 
   if [[ "$crt_try_fallback" -eq 1 ]]; then
-    : > "$crt_out"
     local cs_json="${stage_tmp}/certspotter.json"
     local cs_rows="${stage_tmp}/certspotter_rows.jsonl"
     local cs_out="${sub_logs}/certspotter_fallback.txt"
@@ -410,6 +424,7 @@ _run_passive_subdomains() {
     fi
 
     if kartoos_tool_was_interrupted "$cs_rc"; then
+      _merge_subs_file "$crt_out" "crt.sh"
       kartoos_ui_tool_skip "crt.sh" "Ctrl+C"
     elif [[ "$cs_json_ok" -eq 1 ]]; then
       jq -r '.dns_names[]? // empty' "$cs_rows" 2>>"$crt_diag" \
@@ -418,7 +433,8 @@ _run_passive_subdomains() {
       if [[ -s "$crt_diag" ]]; then
         crt_diag_ref="details: ${sub_logs}/crtsh_error.log"
       fi
-      cp -f "$cs_out" "$crt_out"
+      cat "$cs_out" "$crt_out" | sort -u > "$crt_merged"
+      mv -f "$crt_merged" "$crt_out"
       _merge_subs_file "$crt_out" "certspotter-fallback"
       if [[ "$cs_rc" -ne 0 ]]; then
         kartoos_log "crt.sh" "Cert Spotter pagination stopped at page ${cs_page_count} (exit ${cs_rc}); kept partial results"
@@ -436,10 +452,12 @@ _run_passive_subdomains() {
         kartoos_ui_tool_done "crt.sh" "fallback: $_last_merge_summary"
       fi
     elif [[ "$crt_rc" -eq 28 || "$cs_rc" -eq 28 ]] || kartoos_tool_was_timed_out "$crt_rc" || kartoos_tool_was_timed_out "$cs_rc"; then
+      _merge_subs_file "$crt_out" "crt.sh"
       tool_failures=$((tool_failures + 1))
       kartoos_log "crt.sh" "crt.sh and Cert Spotter fallback timed out; ${crt_diag_ref}"
       kartoos_ui_tool_timeout "crt.sh" "both CT sources timed out"
     else
+      _merge_subs_file "$crt_out" "crt.sh"
       tool_failures=$((tool_failures + 1))
       kartoos_log "crt.sh" "crt.sh exit ${crt_rc}; Cert Spotter fallback exit ${cs_rc}; ${crt_diag_ref}"
       kartoos_ui_tool_fail "crt.sh"
@@ -453,6 +471,7 @@ _run_passive_subdomains() {
   local amass_dir="${stage_tmp}/amass_db"
   local amass_raw="${sub_logs}/amass_raw.txt"
   local amass_out="${sub_logs}/amass.txt"
+  local amass_dns_records="${sub_logs}/amass_dns_records.txt"
   local amass_console="${sub_logs}/amass_console.log"
   local am_rc=0
   # Amass can keep draining graph/database work after its own timeout fires.
@@ -472,8 +491,30 @@ _run_passive_subdomains() {
       grep -oE '[[:alnum:]_-]+(\.[[:alnum:]_-]+)+ \(FQDN\)' "$amass_raw" \
         | sed -E 's/ \(FQDN\)$//' || true
     } | _normalize_subs | sort -u > "$amass_out"
+    # Amass v4 emits a graph: the existing subdomain list extracts FQDN nodes,
+    # while these typed edges carry passive DNS evidence (A/AAAA/CNAME/MX, etc.).
+    python3 - "$amass_raw" "$amass_dns_records" <<'PY'
+import re, sys
+
+source, output = sys.argv[1:3]
+record_types = {
+    "a_record", "aaaa_record", "cname_record", "ns_record", "mx_record",
+    "txt_record", "srv_record", "ptr_record", "soa_record", "caa_record",
+}
+rows = set()
+edge_re = re.compile(r"\s-->\s+([a-z0-9_]+)\s+-->\s", re.IGNORECASE)
+with open(source, "r", encoding="utf-8", errors="ignore") as src:
+    for line in src:
+        match = edge_re.search(line)
+        if match and match.group(1).lower() in record_types:
+            rows.add(" ".join(line.split()))
+with open(output, "w", encoding="utf-8") as dst:
+    for row in sorted(rows):
+        dst.write(row + "\n")
+PY
   else
     : > "$amass_out"
+    : > "$amass_dns_records"
   fi
   _merge_subs_file "$amass_out" "amass"
   if kartoos_tool_was_interrupted "$am_rc"; then
@@ -492,18 +533,12 @@ _run_passive_subdomains() {
 
 _run_wordlist_bruteforce() {
   local wordlist="${KARTOOS_WORDLISTS}/subdomain discovery.txt"
-  local capped_wordlist="${stage_tmp}/dnsx_bruteforce_words.txt"
   local dnsx_out="${sub_logs}/dnsx_bruteforce.txt"
 
   if [[ ! -s "$wordlist" ]]; then
     tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_fail "dnsx-bruteforce"
     return 0
-  fi
-
-  if (( dns_bruteforce_word_limit > 0 )); then
-    head -n "$dns_bruteforce_word_limit" "$wordlist" > "$capped_wordlist"
-    wordlist="$capped_wordlist"
   fi
 
   local dnsx_rc=0

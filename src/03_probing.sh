@@ -24,10 +24,12 @@ dnsx_jsonl="${infra_logs}/dnsx.jsonl"
 
 naabu_ports="${scans_logs}/naabu_ports.txt"
 nmap_raw="${scans_logs}/nmap_services.txt"
+nmap_jsonl="${scans_logs}/nmap_services.jsonl"
 services_map="${scans_logs}/services_map.txt"
 
 : > "$naabu_ports"
 : > "$nmap_raw"
+: > "$nmap_jsonl"
 : > "$services_map"
 
 tool_failures=0
@@ -111,34 +113,112 @@ _seed_ips_if_missing() {
   fi
 }
 
-_parse_gnmap_services() {
-  local gnmap_glob=("$@")
-  awk '
-    /^Host:/ && /Ports:/ {
-      line = $0
-      sub(/^Host:[[:space:]]*/, "", line)
-      split(line, hparts, /[[:space:]]+/)
-      host = hparts[1]
-      sub(/^.*Ports:[[:space:]]*/, "", line)
-      sub(/[[:space:]]*Ignored State:.*$/, "", line)
-      n = split(line, entries, /, /)
-      for (i = 1; i <= n; i++) {
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", entries[i])
-        split(entries[i], f, "/")
-        if (f[2] == "open") {
-          svc = (f[5] != "" ? f[5] : "unknown")
-          ver = f[7]
-          gsub(/^[[:space:]]+|[[:space:]]+$/, "", ver)
-          out_host = (index(host, ":") > 0 && host !~ /^\[/) ? ("[" host "]") : host
-          out = out_host ":" f[1] "/" f[3] " -> " svc
-          if (ver != "") {
-            out = out " (" ver ")"
-          }
-          print out
-        }
-      }
-    }
-  ' "${gnmap_glob[@]}" | sort -u > "${services_map}.tmp" && mv -f "${services_map}.tmp" "$services_map" || true
+_parse_nmap_xml_services() {
+  local -a xml_files=("$@")
+  python3 - "$services_map" "$nmap_jsonl" "${xml_files[@]}" <<'PY'
+import json, re, sys, xml.etree.ElementTree as ET
+
+summary_path, jsonl_path = sys.argv[1:3]
+xml_paths = sys.argv[3:]
+records = {}
+
+def clean(value):
+    return " ".join(str(value or "").split())
+
+def display_host(host):
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+def read_hosts(path):
+    try:
+        return ET.parse(path).getroot().findall("host")
+    except (OSError, ET.ParseError):
+        # A timed-out Nmap process can leave a truncated document. Recover any
+        # fully written host blocks so completed targets remain reportable.
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                raw = fh.read()
+            blocks = re.findall(r"<host(?:\s[^>]*)?>.*?</host>", raw, flags=re.DOTALL)
+            if not blocks:
+                return []
+            recovered = ET.fromstring("<nmaprun>" + "".join(blocks) + "</nmaprun>")
+            return recovered.findall("host")
+        except (OSError, ET.ParseError):
+            return []
+
+for path in xml_paths:
+    for host_node in read_hosts(path):
+        addresses = host_node.findall("address")
+        address = next((node.get("addr", "") for node in addresses if node.get("addrtype") in ("ipv4", "ipv6")), "")
+        if not address:
+            address = next((node.get("addr", "") for node in addresses), "")
+        if not address:
+            continue
+        hostnames = sorted({clean(node.get("name")) for node in host_node.findall("./hostnames/hostname") if clean(node.get("name"))})
+        for port_node in host_node.findall("./ports/port"):
+            state_node = port_node.find("state")
+            state = state_node.get("state", "") if state_node is not None else ""
+            if state != "open":
+                continue
+            service_node = port_node.find("service")
+            service_attrs = dict(service_node.attrib) if service_node is not None else {}
+            service_name = clean(service_attrs.get("name")) or "unknown"
+            tunnel = clean(service_attrs.get("tunnel"))
+            if tunnel == "ssl" and not service_name.lower().startswith("ssl/"):
+                service_name = "ssl/" + service_name
+            cpes = sorted({clean(node.text) for node in (service_node.findall("cpe") if service_node is not None else []) if clean(node.text)})
+            scripts = []
+            for node in port_node.findall("script"):
+                scripts.append({"id": clean(node.get("id")) or "script", "output": clean(node.get("output"))})
+            scripts.sort(key=lambda item: (item["id"], item["output"]))
+            record = {
+                "host": address,
+                "hostnames": hostnames,
+                "port": int(port_node.get("portid", "0")),
+                "protocol": port_node.get("protocol", ""),
+                "state": state,
+                "state_reason": state_node.get("reason", "") if state_node is not None else "",
+                "service": {
+                    key: service_attrs[key] for key in ("name", "product", "version", "extrainfo", "tunnel", "method", "conf")
+                    if service_attrs.get(key)
+                },
+                "cpe": cpes,
+                "scripts": scripts,
+            }
+            records[(record["host"], record["port"], record["protocol"])] = record
+
+json_rows = []
+text_rows = []
+for _, record in sorted(records.items()):
+    json_rows.append(json.dumps(record, sort_keys=True))
+    service = record["service"]
+    description = " ".join(clean(service.get(field)) for field in ("product", "version", "extrainfo") if clean(service.get(field)))
+    service_name = clean(service.get("name")) or "unknown"
+    if clean(service.get("tunnel")) == "ssl" and not service_name.lower().startswith("ssl/"):
+        service_name = "ssl/" + service_name
+    row = f"{display_host(record['host'])}:{record['port']}/{record['protocol']} -> {service_name}"
+    if description:
+        row += f" ({description})"
+    if service.get("conf"):
+        row += f" [confidence:{service['conf']}/10]"
+    if record["cpe"]:
+        row += " [CPE: " + ", ".join(record["cpe"]) + "]"
+    if record["scripts"]:
+        details = []
+        for script in record["scripts"]:
+            detail = script["id"]
+            if script["output"]:
+                detail += "=" + script["output"][:400]
+            details.append(detail)
+        row += " [NSE: " + " | ".join(details) + "]"
+    text_rows.append(row)
+
+with open(jsonl_path, "w", encoding="utf-8") as fh:
+    for row in json_rows:
+        fh.write(row + "\n")
+with open(summary_path, "w", encoding="utf-8") as fh:
+    for row in text_rows:
+        fh.write(row + "\n")
+PY
 }
 
 _run_port_and_service_scan() {
@@ -233,7 +313,7 @@ _run_port_and_service_scan() {
   local nmap_failed=0
   local nmap_timed_out=0
   local nmap_rc=0
-  local -a gnmap_files=()
+  local -a nmap_xml_files=()
   kartoos_ui_tool_start "nmap"
 
   if [[ "$naabu_ok" -eq 1 && -s "$naabu_ports" ]]; then
@@ -277,37 +357,37 @@ _run_port_and_service_scan() {
       idx=$((idx + 1))
       local dedup_ports
       dedup_ports="$(printf '%s\n' "$raw_ports" | tr ',' '\n' | sort -nu | paste -sd, -)"
-      local gnmap_file="${stage_tmp}/nmap_${idx}.gnmap"
+      local nmap_xml_file="${scans_logs}/nmap_${idx}.xml"
       local -a ip6_arg=()
       if [[ "$scan_host" == *:* ]]; then
         ip6_arg=(-6)
       fi
       local per_rc=0
-      _kartoos_run_controlled timeout -k 3 "$nmap_current_timeout" nmap -Pn -n --open "${ip6_arg[@]}" "${nmap_mode_args[@]}" -p "$dedup_ports" "$scan_host" -oN - -oG "$gnmap_file" >> "$nmap_raw" 2>/dev/null || per_rc=$?
+      _kartoos_run_controlled timeout -k 3 "$nmap_current_timeout" nmap -Pn -n --open "${ip6_arg[@]}" "${nmap_mode_args[@]}" -p "$dedup_ports" "$scan_host" -oN - -oX "$nmap_xml_file" >> "$nmap_raw" 2>/dev/null || per_rc=$?
       if kartoos_tool_was_interrupted "$per_rc"; then
         nmap_rc=130
-        [[ -s "$gnmap_file" ]] && gnmap_files+=("$gnmap_file")
+        [[ -s "$nmap_xml_file" ]] && nmap_xml_files+=("$nmap_xml_file")
         break
       elif [[ "$per_rc" -eq 0 ]]; then
-        [[ -s "$gnmap_file" ]] && gnmap_files+=("$gnmap_file")
+        [[ -s "$nmap_xml_file" ]] && nmap_xml_files+=("$nmap_xml_file")
       elif kartoos_tool_was_timed_out "$per_rc"; then
         nmap_timed_out=1
         nmap_failed=1
         nmap_rc="$per_rc"
-        [[ -s "$gnmap_file" ]] && gnmap_files+=("$gnmap_file")
+        [[ -s "$nmap_xml_file" ]] && nmap_xml_files+=("$nmap_xml_file")
       else
         nmap_failed=1
       fi
     done < "$host_port_groups"
   else
-    local gnmap_fallback="${stage_tmp}/nmap_fallback.gnmap"
+    local nmap_fallback_xml="${scans_logs}/nmap_fallback.xml"
     local fallback_timeout
     fallback_timeout=$(( nmap_timeout * $(wc -l < "$scan_targets" | tr -d '[:space:]') ))
     (( fallback_timeout > 0 )) || fallback_timeout="$nmap_timeout"
     (( fallback_timeout <= nmap_total_timeout )) || fallback_timeout="$nmap_total_timeout"
-    _kartoos_run_controlled timeout -k 3 "$fallback_timeout" nmap -Pn -n --open --top-ports 100 "${nmap_mode_args[@]}" -iL "$scan_targets" -oN "$nmap_raw" -oG "$gnmap_fallback" >/dev/null 2>&1 || nmap_rc=$?
-    if [[ -s "$gnmap_fallback" ]]; then
-      gnmap_files+=("$gnmap_fallback")
+    _kartoos_run_controlled timeout -k 3 "$fallback_timeout" nmap -Pn -n --open --top-ports 100 "${nmap_mode_args[@]}" -iL "$scan_targets" -oN "$nmap_raw" -oX "$nmap_fallback_xml" >/dev/null 2>&1 || nmap_rc=$?
+    if [[ -s "$nmap_fallback_xml" ]]; then
+      nmap_xml_files+=("$nmap_fallback_xml")
     fi
     if [[ "$nmap_rc" -ne 0 ]] && ! kartoos_tool_was_interrupted "$nmap_rc"; then
       nmap_failed=1
@@ -315,8 +395,8 @@ _run_port_and_service_scan() {
     fi
   fi
 
-  if (( ${#gnmap_files[@]} > 0 )); then
-    _parse_gnmap_services "${gnmap_files[@]}"
+  if (( ${#nmap_xml_files[@]} > 0 )); then
+    _parse_nmap_xml_services "${nmap_xml_files[@]}"
   fi
   if [[ -s "$services_map" ]]; then
     service_count="$(wc -l < "$services_map" | tr -d '[:space:]')"

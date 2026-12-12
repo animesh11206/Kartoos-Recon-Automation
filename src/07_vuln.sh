@@ -432,7 +432,43 @@ with open(in_p, "r", encoding="utf-8", errors="ignore") as fh:
         matched = str(obj.get("matched-at") or obj.get("url") or obj.get("host") or "-")
         matcher = str(obj.get("matcher-name") or "")
         tag = f"{tid}:{matcher}" if matcher else tid
-        rows.append(f"[{sev}] [{tag}] {name} -> {matched}")
+        details = []
+
+        def clean_values(value):
+            if value is None:
+                return []
+            if isinstance(value, str):
+                value = [value]
+            elif not isinstance(value, (list, tuple)):
+                value = [value]
+            return [" ".join(str(item).split()) for item in value if item is not None and str(item).strip()]
+
+        tags = clean_values(info.get("tags") or obj.get("tags"))
+        if tags:
+            details.append("tags=" + ",".join(sorted(set(tags))))
+        classification = info.get("classification") or {}
+        if isinstance(classification, dict):
+            cves = clean_values(classification.get("cve-id") or classification.get("cve_id"))
+            cwes = clean_values(classification.get("cwe-id") or classification.get("cwe_id"))
+            cvss = classification.get("cvss-score") or classification.get("cvss_score")
+            if cves:
+                details.append("CVE=" + ",".join(sorted(set(cves))))
+            if cwes:
+                details.append("CWE=" + ",".join(sorted(set(cwes))))
+            if cvss is not None:
+                metrics = classification.get("cvss-metrics") or classification.get("cvss_metrics")
+                details.append("CVSS=" + str(cvss) + (f" ({metrics})" if metrics else ""))
+        extracted = clean_values(obj.get("extracted-results"))
+        if extracted:
+            details.append("extracted=" + ",".join(value[:160] for value in extracted[:5]))
+        references = clean_values(info.get("reference"))
+        if references:
+            details.append("refs=" + ",".join(value[:180] for value in references[:3]))
+        ip = str(obj.get("ip") or "").strip()
+        if ip:
+            details.append("ip=" + ip)
+        detail_suffix = " | " + " | ".join(details) if details else ""
+        rows.append(f"[{sev}] [{tag}] {name} -> {matched}{detail_suffix}")
 
 with open(out_p, "w", encoding="utf-8") as out:
     for r in sorted(set(rows)):
@@ -623,8 +659,23 @@ if isinstance(data, list):
         if not vuln:
             continue
         sub = str(item.get("subdomain") or "-")
-        engine = str(item.get("engine") or "unknown")
-        rows.append(f"[HIGH] [subzy-takeover] {sub} (engine: {engine})")
+        engine = str(item.get("engine") or item.get("service") or "unknown")
+        details = [f"service={engine}"]
+        cname = item.get("cname") or item.get("CNAME")
+        if isinstance(cname, list):
+            cname = ", ".join(str(value) for value in cname if value)
+        if cname:
+            details.append("cname=" + " ".join(str(cname).split()))
+        status_code = item.get("status_code") or item.get("status-code")
+        if status_code:
+            details.append("status=" + str(status_code))
+        if item.get("verified") is not None:
+            details.append("verified=" + str(bool(item.get("verified"))).lower())
+        for label, keys in (("docs", ("documentation", "documentation_url")), ("discussion", ("discussion", "discussion_url"))):
+            link = next((item.get(key) for key in keys if item.get(key)), None)
+            if link:
+                details.append(label + "=" + " ".join(str(link).split()))
+        rows.append(f"[HIGH] [subzy-takeover] {sub} (" + " | ".join(details) + ")")
 
 with open(out_p, "w", encoding="utf-8") as out:
     for r in sorted(set(rows)):

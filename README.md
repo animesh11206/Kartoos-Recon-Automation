@@ -39,16 +39,16 @@ The scan profile controls how much work each stage performs. `--quick` reduces s
 ## Features
 
 - **7-Stage Modular Pipeline (`01` → `07`)**
-  1. **`01_discovery` — Subdomain Discovery**: Aggregates passive sources (`subfinder`, `assetfinder`, `chaos`, `github-subdomains`, `crt.sh`, `amass`), falls back to Cert Spotter if crt.sh fails or returns no matching names, performs rate-limited DNS wordlist brute-forcing with `dnsx` in `--deep` mode, generates DNS permutations (`alterx` + `dnsx`), and verifies live DNS (`dnsx`) and HTTP/HTTPS hosts (`httpx`).
-  2. **`02_infrastructure` — Infrastructure & Cloud Mapping**: Maps subdomains to IPv4/IPv6 addresses, CNAMEs, and CDNs (`dnsx`), resolves ASNs and IP CIDR ranges (`asnmap`), and hunts public cloud assets (`cloud_enum`).
-  3. **`03_probing` — Port & Service Scanning**: Performs fast port discovery with `naabu` followed by targeted `nmap` service/version detection (`-sV`, plus `-sC` in `--deep`), partitioned into per-host folders (`hosts/<host>/`). Skippable via `--no-portscan`.
-  4. **`04_crawling` — URL Harvesting, JavaScript & Secrets, VHosts, Parameters & APIs**:
-     - Crawls live endpoints and non-80/443 web services (`katana`), pulls historical URLs (`gau`), and deduplicates URLs (`uro`).
+  1. **`01_discovery` — Subdomain Discovery**: Aggregates passive sources (`subfinder`, `assetfinder`, `chaos`, `github-subdomains`, `crt.sh`, `amass`). It queries crt.sh for both the apex domain and `%.<domain>`, merges their names, and uses Cert Spotter if either query fails or the wildcard query returns no subdomains. It also performs rate-limited DNS wordlist brute-forcing with `dnsx` in `--deep` mode, generates DNS permutations (`alterx` + `dnsx`), and verifies live DNS (`dnsx`) and HTTP/HTTPS hosts (`httpx`). Amass FQDN nodes and typed DNS graph edges are kept as separate parsed views alongside its raw graph output.
+  2. **`02_infrastructure` — Infrastructure & Cloud Mapping**: Maps discovered subdomains to IPv4/IPv6 addresses, CNAMEs, and CDNs (`dnsx`), and queries apex NS, MX, TXT, SRV, SOA, and CAA records once per target. It resolves ASNs and IP CIDR ranges (`asnmap`), and hunts public cloud assets (`cloud_enum`). The consolidated DNS view groups records with TTL, resolver, response status, CDN, and ASN metadata where provided.
+  3. **`03_probing` — Port & Service Scanning**: Performs fast port discovery with `naabu` followed by targeted `nmap` service/version detection (`-sV`, plus `-sC` in `--deep`). Nmap XML is parsed for service product/version, confidence, CPEs, and NSE script output before results are partitioned into per-host folders (`hosts/<host>/`). Skippable via `--no-portscan`.
+  4. **`04_crawling` — URL Harvesting, JavaScript & Secrets, VHosts, Paths, Parameters & APIs**:
+     - Crawls live endpoints and non-80/443 web services (`katana`), pulls historical URLs (`gau`), and deduplicates URLs (`uro`). Katana also gets a readable endpoint view with HTTP status, method, source/tag/attribute, content type, size, and detected technologies.
      - Downloads in-scope JavaScript files with up to 3 workers (2 in low-bandwidth mode), blocks redirects outside scan scope, filters HTML catch-all responses, and records fetch failures and cap counts under `javascript/logs/`. Beautifies code (`jsluice format`) without storing duplicate raw copies, extracts endpoints with per-origin path resolution (`jsluice urls`, `xnlinkfinder`), and runs multi-engine secret detection (`jsluice secrets`, `xnlinkfinder`, `gitleaks`, `trufflehog`).
-     - Fuzzes virtual hosts (`ffuf`), discovers hidden parameters (`x8`), maps REST/API routes (`kr` Kiterunner), and conditionally audits GraphQL endpoints (`graphql-cop`) when GraphQL leads exist.
-  5. **`05_httpx` — Live HTTP Probing & Tech Fingerprinting**: Probes all discovered hosts, non-80/443 HTTP services, VHosts, API routes, GraphQL leads, and crawled/historical URLs with `httpx` (`-sc -cl -title -td -server -cdn -location`), filtering out dead `404`/`410` endpoints into `recon/06-httpx/live_urls.txt` and per-host summaries.
+     - Fuzzes virtual hosts and web paths (`ffuf`), discovers hidden parameters (`x8`), maps REST/API routes (`kr` Kiterunner), and conditionally audits GraphQL endpoints (`graphql-cop`) when GraphQL leads exist. FFUF path findings are saved to `all_paths.txt` and grouped by host.
+  5. **`05_httpx` — Live HTTP Probing & Tech Fingerprinting**: Probes all discovered hosts, non-80/443 HTTP services, VHosts, API routes, GraphQL leads, and crawled/historical URLs with `httpx`. Summaries include status, content type/length, title, method, technologies, server/CDN, IP/CNAME/ASN, redirect location, response time, and word/line counts. Dead `404`/`410` endpoints are filtered out of `recon/06-httpx/live_urls.txt`.
   6. **`06_screenshots` — Headless Visual Capture**: Captures PNG screenshots and page titles across live HTTP URLs, non-80/443 HTTP services, DNS-resolvable VHosts, GraphQL endpoints, and verified Stage 5 URLs using `gowitness` v3 and headless Chromium, organized under `screenshots/hosts/<host>/`. Skippable via `--no-screenshots`.
-  7. **`07_vuln` — Vulnerability & Takeover Scanning**: Runs `nuclei`, `nikto` (`standard`/`deep`), `subzy` subdomain takeover checks (`standard`/`deep`), and `interactsh-client` OAST out-of-band listeners (`deep`) against verified live targets, sorting findings by severity (`CRITICAL` → `INFO`) both globally and per host. Skippable via `--no-vuln`.
+  7. **`07_vuln` — Vulnerability & Takeover Scanning**: Runs `nuclei`, `nikto` (`standard`/`deep`), `subzy` subdomain takeover checks (`standard`/`deep`), and `interactsh-client` OAST out-of-band listeners (`deep`) against verified live targets. Summaries retain useful evidence such as CVE/CWE/CVSS, tags, references, Nikto paths, takeover provider/CNAME, and callback source; findings are sorted by severity (`CRITICAL` → `INFO`) globally and per host. Skippable via `--no-vuln`.
 - **Clean Consolidated & Per-Host Output Layout**: Every stage produces consolidated top-level file(s), per-host subdirectories (`hosts/<host>/`), and raw tool artifacts (`logs/`).
 - **Unified Terminal UI & Clean Logs**: Sequential tools update one live terminal line from running to done/error on TTY; parallel tools reserve a line per tool and update those rows after completion. ANSI-free status lines are recorded in `run.log`. Empty result and log files are removed at stage exit, and diagnostics are kept only when they contain details. Respects `NO_COLOR`.
 - **Pause and Resume**: Press `Ctrl+P` during a running tool to stop that command and pause the scan. Press `Ctrl+P` again to rerun the interrupted command and continue; the terminal's Docker detach shortcut is changed to `Ctrl+]` in the supplied launchers so it does not conflict.
@@ -178,8 +178,8 @@ kartoos -h | --help
 |---|---|
 | `<target>` | Target domain name (e.g., `example.com`, `sub.example.com`, or IDN `münchen.de` / `xn--mnchen-3ya.de`). |
 | `-o, --output <dir>` | Host base output directory (`<dir>/<target>/<UTC_TIMESTAMP>/`). Defaults to the Kartoos root directory. Supports `--output=<dir>` and `-o=<dir>`. |
-| `--quick` | Fast reconnaissance profile (smaller wordlist slices, shallow crawling, skip Nikto/Subzy, top-100 ports). Mutually exclusive with `--deep`. |
-| `--deep` | Deep reconnaissance profile (2.17M subdomain wordlist brute-force, full port range, `-sC`, full wordlists, larger JS/crawl limits, Interactsh OAST). Mutually exclusive with `--quick`. |
+| `--quick` | Fast reconnaissance profile (smaller target and time budgets, shallow crawling, skip Nikto/Subzy, top-100 ports). Uses the same full recommended wordlists as other profiles. Mutually exclusive with `--deep`. |
+| `--deep` | Deep reconnaissance profile (full 110,000-name subdomain brute-force, full port range, `-sC`, larger JS/crawl budgets, Interactsh OAST). Mutually exclusive with `--quick`. |
 | `--low-bandwidth` | Apply conservative request-rate and concurrency caps across network-heavy stages; lowers Amass, DNS, HTTP, crawling, fuzzing, screenshots, and vulnerability scan limits. |
 | `--no-portscan` | Skip port scanning and service fingerprinting (`naabu`, `nmap`) in Stage 3. |
 | `--no-screenshots` | Skip headless web screenshots (`gowitness`) in Stage 6 and omit the `screenshots/` directory. |
@@ -192,14 +192,15 @@ kartoos -h | --help
 |---|---|---|---|
 | Subdomain Passive Timeout / Amass | 10m tools / 15m `amass` (20m hard cap) | 20m tools / 30m `amass` (35m hard cap) | 30m tools / 60m `amass` (65m hard cap) |
 | `crt.sh` Request Timeout | 120s per attempt (one quick retry; Cert Spotter fallback on failure or zero matching names) | 120s per attempt (one quick retry; Cert Spotter fallback on failure or zero matching names) | 120s per attempt (one quick retry; Cert Spotter fallback on failure or zero matching names) |
-| `dnsx` DNS Wordlist Bruteforce | Off | Off | **On** (up to `50,000` names; `60` DNS requests/sec; `1,800s` cap) |
+| `dnsx` DNS Wordlist Bruteforce | Off | Off | **On** (full SecLists 110,000-name list; `60` DNS requests/sec; `1,800s` cap) |
 | `alterx` Permutations Cap / Timeouts | `25,000` (top 100 subs; `12` DNS req/sec; 10m generation / 40m resolution) | `50,000` (`25` DNS req/sec; 20m generation / 40m resolution) | `100,000` (`50` DNS req/sec; 30m generation / 45m resolution) |
 | `cloud_enum` | `-qs -t 10` (`180s` cap) | `-t 15` (`300s` cap) | `-t 20` (`600s` cap) |
 | `naabu` / `nmap` | `-tp 100` / `-sV` (`15` probes/sec; naabu `180s`; nmap `150s`/host, `30m` total) | `-tp 1000` / `-sV` (`30` probes/sec; naabu `360s`; nmap `270s`/host, `2h` total) | `-tp full` / `-sV -sC` (`60` probes/sec; naabu `720s`; nmap `510s`/host, `4h` total) |
 | `katana` Crawl Depth, Targets & JS Limit | `-d 3`, `30` targets, `2m` / up to `100` JS files | `-d 4`, `100` targets, `4m` / up to `300` JS files | `-d 5`, `250` targets, `6m` / up to `800` JS files |
-| `ffuf` VHosts (`110,000` words) | Top `500` words (`3` origins; `3` req/sec) | Full wordlist (`8` origins; `5` req/sec) | Full wordlist (`20` origins; `10` req/sec) |
-| `x8` Hidden Params (`52,322` words) | Top `500` words (`5` URLs; one request at a time, default pacing) | Full wordlist (`20` URLs; one request at a time, default pacing) | Full wordlist (`50` URLs; one request at a time, default pacing) |
-| `kr` Kiterunner API Routes | Top `150` schemas (`5` hosts; one connection / host, default pacing) | Full `.kite` (`15` hosts; one connection / host, default pacing) | Full `.kite` (`40` routes; one connection / host, default pacing) |
+| `ffuf` VHosts (SecLists 110,000 DNS names) | Full wordlist (`3` origins; `3` req/sec) | Full wordlist (`8` origins; `5` req/sec) | Full wordlist (`20` origins; `10` req/sec) |
+| `ffuf` Web Paths (SecLists RAFT medium directories) | Full wordlist (`3` hosts; `3` req/sec; `90s`/host) | Full wordlist (`8` hosts; `5` req/sec; `240s`/host) | Full wordlist (`20` hosts; `10` req/sec; `300s`/host) |
+| `x8` Hidden Params (SecLists Burp parameter names) | Full wordlist (`5` URLs; one request at a time) | Full wordlist (`20` URLs; one request at a time) | Full wordlist (`50` URLs; one request at a time) |
+| `kr` Kiterunner API Routes (Assetnote `routes-small.kite`) | Full wordlist (`5` hosts; one connection / host) | Full wordlist (`15` hosts; one connection / host) | Full wordlist (`40` hosts; one connection / host) |
 | `httpx` Post-Crawl Verification | Up to `2,000` targets | Up to `10,000` targets | Up to `50,000` targets |
 | `gowitness` Screenshot Cap | Up to `25` targets | Up to `75` targets | Up to `200` targets |
 | `nuclei` Templates & Severity (rate cap) | Exposures/Misconfig/Panels/Takeovers/Logins (`critical,high,medium`, `15` req/sec, `-ni`) | `http`, `ssl`, `dns` (`critical`..`low`, `25` req/sec, `-etags dos,fuzz`, `-ni`) | All templates (`critical`..`info`, `40` req/sec, `-etags dos`, OAST on) |
@@ -208,7 +209,7 @@ kartoos -h | --help
 
 Cert Spotter fallback results cover unexpired certificate issuances. Without `CERTSPOTTER_API_KEY`, Kartoos uses one result page; with a key, it follows pagination for up to 20 pages, with a 10-minute total cap. If the cap is reached, results already collected are kept and the tool is marked timed out.
 
-With `--low-bandwidth`, DNS wordlist brute force is capped at `3` DNS requests/sec, at most `5,000` names, and `60m`; AlterX gets `45m` for generation and `60m` for DNS resolution at `3` requests/sec. DNS checks are capped at `8` requests/sec, FFUF at `2` requests/sec, and Nuclei at `3` requests/sec. x8 and Kiterunner keep one request stream / connection at a time and use each tool's default pacing, without an added delay. Passive tools get up to `45m`, Amass `75m` (`80m` hard cap), and crt.sh remains capped at `120s` per attempt so an upstream CT search outage does not stall discovery. These longer time limits let low-rate scans finish their smaller, deliberately paced workloads.
+With `--low-bandwidth`, DNS wordlist brute force uses the full `110,000`-name list at `3` DNS requests/sec with a `60m` wall-clock cap; partial results are kept if that cap is reached. AlterX gets `45m` for generation and `60m` for DNS resolution at `3` requests/sec. DNS checks are capped at `8` requests/sec, FFUF at `2` requests/sec, and Nuclei at `3` requests/sec. x8 and Kiterunner keep one request stream / connection at a time and use each tool's default pacing, without an added delay. Passive tools get up to `45m`, Amass `75m` (`80m` hard cap), and crt.sh remains capped at `120s` per attempt so an upstream CT search outage does not stall discovery. These fixed elapsed-time limits are independent of output activity; the pipeline does not apply an idle-stall reset to brute-force commands.
 
 ### Examples
 
@@ -261,6 +262,18 @@ docker run --rm --entrypoint /opt/kartoos/src/04_crawling.sh \
 
 Every run creates `<output_dir>/<target>/<UTC timestamp>/` with consolidated files at each stage root, per-host subdirectories under `hosts/<host>/`, and tool-specific raw result files under each stage's `logs/` folder. Timestamps include subsecond uniqueness to prevent two runs from sharing a directory. Empty result and log files are omitted:
 
+The parsers keep concise, searchable summaries while the native JSON, JSONL, or XML tool output remains available under `logs/`:
+
+| Stage | Extracted information |
+|---|---|
+| Discovery | Normalized hostnames from passive sources; DNS-resolving hosts; Amass typed A/AAAA/CNAME/NS/MX/TXT/SRV/PTR/SOA/CAA graph edges. |
+| Infrastructure | Per-host A/AAAA/CNAME/CDN mapping; apex NS/MX/TXT/SRV/SOA/CAA records with available TTL, resolver, response, CDN, and ASN metadata; ASN/org/country/CIDR ranges; cloud asset hits. |
+| Port and service scans | Naabu open host/port pairs; Nmap protocol, service, product/version, version confidence, CPE identifiers, and NSE script output. |
+| Crawling and content discovery | Katana endpoint method/status/source/tag/attribute/content type/size/technologies; forms and parameters; JS endpoints and secret detector/rule/file details; ffuf status/size/word/line counts; Kiterunner methods and response status/length; GraphQL findings tied back to their tested endpoint. |
+| HTTP probing | Status, method, content type/length, title, technologies, server/CDN, IP/CNAME/ASN, redirect location, response time, and word/line counts. |
+| Screenshots | HTTP response code, page title, and screenshot path, grouped by host. |
+| Vulnerability analysis | Nuclei severity/template/matcher/CVE/CWE/CVSS/tags/references/extracted results; Nikto method/path/issue; Subzy provider/CNAME/status/documentation; Interactsh callback protocol/address/time. |
+
 ```text
 <output_dir>/<target>/<UTC timestamp>/
 ├── run.log                                   # ANSI-free full pipeline log
@@ -269,21 +282,22 @@ Every run creates `<output_dir>/<target>/<UTC timestamp>/` with consolidated fil
 │   │   ├── all_subdomains.txt                # Deduplicated passive + brute + permuted subdomains
 │   │   ├── alive_subdomains_dns.txt          # Wildcard-filtered DNS-resolving subdomains
 │   │   ├── alive_subdomains_http.txt         # Hostnames responding to HTTP/HTTPS
-│   │   └── logs/                             # subfinder, assetfinder, chaos, github, crtsh, certspotter fallback, amass, DNSx, HTTPx raw outputs
+│   │   └── logs/                             # Tool outputs, including amass_raw.txt and parsed amass_dns_records.txt graph edges
 │   ├── 02-infrastructure/
 │   │   ├── ips.txt                           # Unified deduplicated IPv4 + IPv6 addresses
 │   │   ├── subdomain_ip_map.txt              # subdomain -> IPs [cname: ...] [cdn: ...]
+│   │   ├── dns_records.txt                   # DNS record sets and available resolver/TTL/status/CDN/ASN metadata
 │   │   ├── ip_asn_map.txt                    # IP -> ASN / Org / Country / CIDR
 │   │   ├── asn_cidrs.txt                     # Unique discovered IP CIDR ranges
 │   │   ├── cloud_assets.txt                  # Discovered AWS/Azure/GCP assets
-│   │   └── logs/                             # dnsx.jsonl, asnmap.jsonl, cloud_enum_raw.txt
+│   │   └── logs/                             # dnsx.jsonl (all queried records), asnmap.jsonl, cloud_enum_raw.txt
 │   ├── 03-scans/
 │   │   ├── hosts/
 │   │   │   └── <ip_or_host>/
 │   │   │       ├── open_ports.txt            # Open ports for host (naabu)
 │   │   │       ├── services.txt              # Detected services & versions (nmap)
 │   │   │       └── subdomains.txt            # Subdomains mapped to this IP (when resolved)
-│   │   └── logs/                             # naabu_ports.txt, nmap_services.txt, services_map.txt
+│   │   └── logs/                             # naabu_ports.txt, nmap_services.txt, nmap_services.jsonl, nmap_*.xml, services_map.txt
 │   ├── 04-urls/
 │   │   ├── all_urls.txt                      # Consolidated deduplicated URLs
 │   │   ├── all_js.txt                        # All discovered in-scope JS/MJS URLs
@@ -293,21 +307,24 @@ Every run creates `<output_dir>/<target>/<UTC timestamp>/` with consolidated fil
 │   │   │       ├── urls.txt                  # Live & historical URLs for this host
 │   │   │       ├── js_urls.txt               # JS URLs belonging to this host
 │   │   │       └── parameters.txt            # Parameter names discovered on this host
-│   │   └── logs/                             # katana, gau, jsluice, xnlinkfinder, x8 logs
+│   │   └── logs/                             # katana.jsonl, katana_details.txt, gau, jsluice, xnlinkfinder, x8 outputs
 │   ├── 05-content-discovery/
-│   │   ├── all_vhosts.txt                    # Virtual hosts discovered by ffuf
-│   │   ├── all_api_endpoints.txt             # API paths consolidated from URLs, JS & Kiterunner
+│   │   ├── all_vhosts.txt                    # VHosts with ffuf status, response size, word and line counts
+│   │   ├── all_paths.txt                      # FFUF web paths with status, response size, word and line counts
+│   │   ├── all_api_endpoints.txt             # API paths consolidated from URLs, JS & Kiterunner response metadata
 │   │   ├── all_graphql_leads.txt             # Discovered GraphQL / playground endpoints
-│   │   ├── all_graphql_issues.txt            # graphql-cop findings (when GraphQL leads exist)
+│   │   ├── all_graphql_issues.txt            # graphql-cop findings attributed to the tested endpoint
 │   │   ├── hosts/
 │   │   │   └── <host>/
 │   │   │       ├── vhosts.txt                # VHosts tied to this host/origin
+│   │   │       ├── paths.txt                 # Discovered paths on this host
 │   │   │       ├── api_endpoints.txt         # API endpoints on this host
-│   │   │       └── graphql_leads.txt         # GraphQL endpoints on this host
-│   │   └── logs/                             # ffuf_vhosts.jsonl, kr_api.*, graphql_cop.json
+│   │   │       ├── graphql_leads.txt         # GraphQL endpoints on this host
+│   │   │       └── graphql_issues.txt        # Findings for GraphQL endpoints on this host
+│   │   └── logs/                             # ffuf_vhosts.jsonl, ffuf_directories.jsonl, kr_api.*, graphql_cop.json
 │   └── 06-httpx/
 │       ├── live_urls.txt                     # Verified live non-404/410 URLs from Stages 1-4
-│       ├── httpx_summary.txt                 # [status] url [len | title | tech | server | cdn | loc]
+│       ├── httpx_summary.txt                 # HTTP response and host metadata (status, type, IP/ASN, timing, tech, etc.)
 │       ├── status_2xx.txt                    # Filtered 2xx responses
 │       ├── status_3xx.txt                    # Filtered 3xx redirects
 │       ├── status_401_403.txt                # Filtered 401/403 auth-gated endpoints
@@ -315,7 +332,7 @@ Every run creates `<output_dir>/<target>/<UTC timestamp>/` with consolidated fil
 │       ├── technologies.txt                  # Detected technologies, servers & CDNs
 │       ├── hosts/
 │       │   └── <host>/
-│       │       ├── overview.txt              # Per-host counts, status breakdown, tech, servers & titles
+│       │       ├── overview.txt              # Counts, status, tech, server/CDN, IP/CNAME/ASN, content types & timing
 │       │       ├── live_urls.txt             # Verified live URLs for this host
 │       │       ├── httpx_summary.txt         # Per-host HTTP probe metadata (sorted by status)
 │       │       ├── status_*.txt              # Per-host 2xx / 3xx / 401_403 / 5xx filtered views
@@ -343,7 +360,7 @@ Every run creates `<output_dir>/<target>/<UTC timestamp>/` with consolidated fil
     ├── hosts/
     │   └── <host>/
     │       └── vulnerabilities.txt           # Severity-sorted findings for this host
-    └── logs/                                 # nuclei.jsonl, nikto.json, subzy.json, interactsh.*
+    └── logs/                                 # nuclei.jsonl/findings, nikto.json/findings, subzy.json, interactsh.*
 ```
 
 ## Security and responsible use
@@ -362,6 +379,6 @@ Every run creates `<output_dir>/<target>/<UTC timestamp>/` with consolidated fil
 | `src/lib/flags.sh` | Shared target validation, flags, output setup, and terminal UI |
 | `src/lib/api_env.sh` | API environment handling and temporary config lifecycle |
 | `src/lib/render_api_configs.py` | Writes provider-specific temporary tool configs |
-| `wordlists/` | Wordlists and DNS resolvers used by discovery and content checks |
+| `wordlists/` | Wordlist choices and DNS resolvers; SecLists dictionaries are downloaded from a pinned commit during the Docker build (see `wordlists/README.md`) |
 | `Dockerfile` | Builds the container image and installs the toolchain |
 

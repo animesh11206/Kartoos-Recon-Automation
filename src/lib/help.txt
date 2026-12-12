@@ -12,7 +12,7 @@ Options:
   -o, --output <dir>   Host directory for scan results (Bash/PowerShell launchers)
                        Default: the Kartoos installation directory
                        Also accepts -o=<dir> and --output=<dir>
-      --quick          Shorter, narrower scan profile
+      --quick          Shorter scan profile; uses full recommended wordlists
       --deep           Broader scan profile; takes longer and sends more requests
       --low-bandwidth  Reduce request rates and concurrency
       --no-portscan    Skip port and service discovery
@@ -22,12 +22,24 @@ Options:
 
 Profiles:
   Standard is the default. --quick and --deep cannot be combined.
+  Profiles share complete, purpose-built wordlists; limits apply to targets,
+  request rates, and elapsed run time rather than taking the first N words.
   --low-bandwidth can be combined with any profile.
+
+Wordlists:
+  DNS subdomains and virtual hosts  SecLists top 110,000 DNS names
+  Web paths                       SecLists RAFT medium directories
+  Hidden parameters               SecLists Burp parameter names
+  API routes                      Assetnote Kiterunner routes-small
+  Each profile uses the whole selected list; elapsed-time caps can still leave
+  partial results. SecLists lists are fetched from a pinned commit at image build.
 
 Output:
   <output>/<target>/<UTC timestamp>/
   Each run contains recon results, JavaScript findings, per-host summaries,
-  tool logs, and run.log. Empty diagnostic logs are omitted.
+  tool logs, and run.log. DNS records, Nmap service/CPE/NSE data, crawl metadata,
+  HTTP fingerprints, web paths, and vulnerability references are summarized;
+  raw and structured tool results stay under each stage's logs/. Empty logs are omitted.
 
 Controls (interactive terminal):
   Ctrl+P          Stop running command(s) and pause; press again to rerun them

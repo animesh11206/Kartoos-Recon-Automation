@@ -154,7 +154,28 @@ RUN mkdir -p /opt/kiterunner && \
 # Kartoos wordlists & CLI entrypoint
 COPY wordlists/ /opt/kartoos/wordlists/
 COPY --chmod=755 src/ /opt/kartoos/src/
-RUN find /opt/kartoos/src -type f -name '*.sh' -exec sed -i 's/\r$//' {} + && \
+RUN set -eu; \
+    seclists_base="https://raw.githubusercontent.com/danielmiessler/SecLists/61060549893d61b428d2184bb719abf23b4b3f13"; \
+    curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+        "$seclists_base/Discovery/DNS/subdomains-top1million-110000.txt" \
+        -o /tmp/kartoos_subdomain_words.txt && \
+    tr -d '\r' < /tmp/kartoos_subdomain_words.txt | sed '/^[[:space:]]*$/d; /^[[:space:]]*#/d' | awk '!seen[$0]++' \
+        > "/opt/kartoos/wordlists/subdomain discovery.txt" && \
+    curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+        "$seclists_base/Discovery/Web-Content/raft-medium-directories.txt" \
+        -o /tmp/kartoos_directory_words.txt && \
+    tr -d '\r' < /tmp/kartoos_directory_words.txt | sed '/^[[:space:]]*$/d; /^[[:space:]]*#/d' | awk '!seen[$0]++' \
+        > "/opt/kartoos/wordlists/web directory discovery.txt" && \
+    curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+        "$seclists_base/Discovery/Web-Content/burp-parameter-names.txt" \
+        -o /tmp/kartoos_parameter_words.txt && \
+    tr -d '\r' < /tmp/kartoos_parameter_words.txt | sed '/^[[:space:]]*$/d; /^[[:space:]]*#/d' | awk '!seen[$0]++' \
+        > "/opt/kartoos/wordlists/hidden parameters.txt" && \
+    test -s "/opt/kartoos/wordlists/subdomain discovery.txt" && \
+    test -s "/opt/kartoos/wordlists/web directory discovery.txt" && \
+    test -s "/opt/kartoos/wordlists/hidden parameters.txt" && \
+    rm -f /tmp/kartoos_subdomain_words.txt /tmp/kartoos_directory_words.txt /tmp/kartoos_parameter_words.txt && \
+    find /opt/kartoos/src -type f -name '*.sh' -exec sed -i 's/\r$//' {} + && \
     printf '#!/usr/bin/env bash\nexec /opt/kartoos/src/orchestrator.sh "$@"\n' > /usr/local/bin/kartoos && \
     chmod +x /usr/local/bin/kartoos
 

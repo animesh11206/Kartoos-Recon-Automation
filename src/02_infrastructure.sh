@@ -17,6 +17,7 @@ dns_alive_file="${KARTOOS_ALIVE_DNS_FILE:-${sub_dir}/alive_subdomains_dns.txt}"
 all_subs_file="${KARTOOS_ALL_SUBDOMAINS_FILE:-${sub_dir}/all_subdomains.txt}"
 
 dnsx_jsonl="${infra_logs}/dnsx.jsonl"
+dns_records="${infra_dir}/dns_records.txt"
 ips_file="${KARTOOS_IPS_FILE:-${infra_dir}/ips.txt}"
 sub_ip_map="${KARTOOS_SUBDOMAIN_IP_MAP_FILE:-${infra_dir}/subdomain_ip_map.txt}"
 
@@ -27,6 +28,7 @@ cloud_raw="${infra_logs}/cloud_enum_raw.txt"
 cloud_assets="${infra_dir}/cloud_assets.txt"
 
 : > "$dnsx_jsonl"
+: > "$dns_records"
 : > "$ips_file"
 : > "$sub_ip_map"
 : > "$asnmap_json"
@@ -40,6 +42,7 @@ mapped_count=0
 ip_count=0
 range_count=0
 cloud_count=0
+record_count=0
 
 cloud_timeout=300
 dnsx_threads=40
@@ -79,13 +82,31 @@ _run_ip_mapping() {
   fi
 
   local dx_rc=0
+  local zone_rc=0
+  local zone_jsonl="${stage_tmp}/dnsx_zone.jsonl"
+  local zone_errors="${stage_tmp}/dnsx_zone_errors.log"
   kartoos_ui_tool_start "dnsx"
-  KARTOOS_TOOL_TIMEOUT=240 kartoos_run_tool dnsx -l "$dns_input" -a -aaaa -cname -cdn -resp -j \
+  KARTOOS_TOOL_TIMEOUT=240 kartoos_run_tool dnsx -l "$dns_input" -a -aaaa -cname -cdn -asn -resp -j \
     -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t "$dnsx_threads" -rl "$dnsx_rate" -o "$dnsx_jsonl" >/dev/null 2>&1 || dx_rc=$?
+  if { [[ "$dx_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$dx_rc"; } && ! kartoos_tool_was_interrupted "$dx_rc"; then
+    # Ask for zone-level mail, policy, and delegation records once at the apex
+    # instead of multiplying these queries across every discovered hostname.
+    local zone_targets="${stage_tmp}/dnsx_zone_target.txt"
+    printf '%s\n' "$target" > "$zone_targets"
+    KARTOOS_TOOL_TIMEOUT=60 kartoos_run_tool dnsx -l "$zone_targets" -ns -mx -txt -srv -soa -caa -resp -j \
+      -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -silent -duc -t 2 -rl 5 -o "$zone_jsonl" >/dev/null 2>"$zone_errors" || zone_rc=$?
+    if [[ -s "$zone_jsonl" ]]; then
+      cat "$zone_jsonl" >> "$dnsx_jsonl"
+    fi
+    if [[ -s "$zone_errors" ]]; then
+      cp -f "$zone_errors" "${infra_logs}/dnsx_zone_errors.log"
+    fi
+  fi
   if kartoos_tool_was_interrupted "$dx_rc"; then
     : > "$dnsx_jsonl"
     : > "$ips_file"
     : > "$sub_ip_map"
+    : > "$dns_records"
     kartoos_ui_tool_skip "dnsx" "Ctrl+C"
   elif [[ "$dx_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$dx_rc"; then
     if [[ -s "$dnsx_jsonl" ]]; then
@@ -103,6 +124,82 @@ _run_ip_mapping() {
         (if ($cnames | length) > 0 then " [cname: \($cnames | join(", "))]" else "" end) +
         (if .cdn == true and (.["cdn-name"] // "") != "" then " [cdn: \(.["cdn-name"])]" else "" end)
       ' "$dnsx_jsonl" 2>/dev/null | sort -u > "$sub_ip_map" || true
+
+      python3 - "$dnsx_jsonl" "$dns_records" <<'PY'
+import json, sys
+
+source, output = sys.argv[1:3]
+record_fields = (
+    ("A", "a"), ("AAAA", "aaaa"), ("CNAME", "cname"), ("NS", "ns"),
+    ("MX", "mx"), ("TXT", "txt"), ("SRV", "srv"), ("SOA", "soa"),
+    ("CAA", "caa"), ("PTR", "ptr"),
+)
+
+def values(value):
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        value = [value]
+    return [" ".join(str(item).split()) for item in value if item is not None and str(item).strip()]
+
+def display_asn(value):
+    if isinstance(value, dict):
+        fields = ("as_number", "asn", "as_name", "as_country", "as_range")
+        parts = []
+        for key in fields:
+            found = values(value.get(key))
+            if found:
+                parts.extend(found)
+        return [" ".join(parts)] if parts else [json.dumps(value, sort_keys=True, separators=(",", ":"))]
+    if isinstance(value, list):
+        return [" ".join(display_asn(item)) for item in value if item not in (None, "")]
+    return values(value)
+
+hosts = {}
+with open(source, "r", encoding="utf-8", errors="ignore") as fh:
+    for line in fh:
+        try:
+            item = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(item, dict):
+            continue
+        host = str(item.get("host") or "").strip().lower()
+        if not host:
+            continue
+        entry = hosts.setdefault(host, {"records": {}, "metadata": {}})
+        for label, key in record_fields:
+            found = values(item.get(key))
+            if found:
+                entry["records"].setdefault(label, set()).update(found)
+        for label, keys in (
+            ("TTL", ("ttl",)),
+            ("DNS status", ("status_code", "status-code")),
+            ("resolver", ("resolver",)),
+            ("CDN", ("cdn-name",)),
+            ("ASN", ("asn",)),
+        ):
+            value = next((item.get(key) for key in keys if item.get(key) not in (None, "", [], {})), None)
+            found = display_asn(value) if label == "ASN" else values(value)
+            if found:
+                entry["metadata"].setdefault(label, set()).update(found)
+with open(output, "w", encoding="utf-8") as fh:
+    for host, entry in sorted(hosts.items()):
+        parts = [host]
+        for label in ("A", "AAAA", "CNAME", "NS", "MX", "TXT", "SRV", "SOA", "CAA", "PTR"):
+            found = entry["records"].get(label, set())
+            if found:
+                parts.append(f"{label}=" + ", ".join(sorted(found)))
+        for label in ("TTL", "DNS status", "resolver", "CDN", "ASN"):
+            found = entry["metadata"].get(label, set())
+            if found:
+                parts.append(f"{label}=" + ", ".join(sorted(found)))
+        if len(parts) > 1:
+            fh.write(" | ".join(parts) + "\n")
+PY
+      if [[ -s "$dns_records" ]]; then
+        record_count="$(wc -l < "$dns_records" | tr -d '[:space:]')"
+      fi
     fi
 
     if [[ -s "$sub_ip_map" ]]; then
@@ -111,16 +208,23 @@ _run_ip_mapping() {
     if [[ -s "$ips_file" ]]; then
       ip_count="$(wc -l < "$ips_file" | tr -d '[:space:]')"
     fi
-    if kartoos_tool_was_timed_out "$dx_rc"; then
+    if kartoos_tool_was_timed_out "$dx_rc" || kartoos_tool_was_timed_out "$zone_rc"; then
       tool_failures=$((tool_failures + 1))
-      kartoos_ui_tool_timeout "dnsx" "partial: ${mapped_count} mapped, ${ip_count} ips"
+      kartoos_ui_tool_timeout "dnsx" "partial: ${mapped_count} mapped, ${ip_count} ips, ${record_count} records"
+    elif kartoos_tool_was_interrupted "$zone_rc"; then
+      kartoos_ui_tool_skip "dnsx" "Ctrl+C; address mapping kept"
+    elif [[ "$zone_rc" -ne 0 ]]; then
+      tool_failures=$((tool_failures + 1))
+      kartoos_log "dnsx" "zone metadata lookup failed (exit ${zone_rc}); address mapping completed"
+      kartoos_ui_tool_done "dnsx" "${mapped_count} mapped, ${ip_count} ips; zone records unavailable"
     else
-      kartoos_ui_tool_done "dnsx" "${mapped_count} mapped, ${ip_count} ips"
+      kartoos_ui_tool_done "dnsx" "${mapped_count} mapped, ${ip_count} ips, ${record_count} records"
     fi
   else
     : > "$dnsx_jsonl"
     : > "$ips_file"
     : > "$sub_ip_map"
+    : > "$dns_records"
     tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_fail "dnsx"
   fi
@@ -260,6 +364,6 @@ _run_ip_mapping
 _run_asnmap
 _run_cloud_enum
 
-_kartoos_append_log "[02_infrastructure] Summary: mapped=${mapped_count}, ips=${ip_count}, ranges=${range_count}, cloud_assets=${cloud_count} (${tool_failures} error(s))"
+_kartoos_append_log "[02_infrastructure] Summary: mapped=${mapped_count}, ips=${ip_count}, dns_records=${record_count}, ranges=${range_count}, cloud_assets=${cloud_count} (${tool_failures} error(s))"
 
-kartoos_finish_stage "02_infrastructure" "${ip_count} ips, ${range_count} ranges, ${cloud_count} cloud" "$tool_failures" || exit $?
+kartoos_finish_stage "02_infrastructure" "${ip_count} ips, ${record_count} DNS records, ${range_count} ranges, ${cloud_count} cloud" "$tool_failures" || exit $?

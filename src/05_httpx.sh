@@ -276,7 +276,7 @@ PY
   local hx_rc=0
   kartoos_ui_tool_start "httpx"
   KARTOOS_TOOL_TIMEOUT="$httpx_cmd_timeout" kartoos_run_tool httpx -l "$probe_targets" \
-    -sc -cl -title -td -server -cdn -location -ob -j -silent -nc -duc -no-stdin \
+    -sc -cl -ct -title -td -server -cdn -location -ip -cname -asn -rt -method -lc -wc -ob -j -silent -nc -duc -no-stdin \
     -t "$httpx_threads" -rl "$httpx_rate_limit" -timeout "$httpx_req_timeout" -retries 1 -o "$httpx_jsonl" </dev/null >/dev/null 2>&1 || hx_rc=$?
 
   if [[ -s "$httpx_jsonl" ]]; then
@@ -309,6 +309,21 @@ g_tech_rows = []
 
 by_host = {}
 
+def clean_values(value):
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    elif not isinstance(value, (list, tuple)):
+        value = [value]
+    return [str(v).strip() for v in value if v is not None and str(v).strip()]
+
+def format_asn(value):
+    if isinstance(value, dict):
+        parts = [str(value.get(k)).strip() for k in ("as_number", "asn", "as_name", "as_country") if value.get(k)]
+        return " ".join(parts) if parts else json.dumps(value, sort_keys=True, separators=(",", ":"))
+    return str(value).strip()
+
 def host_bucket(sh: str):
     return by_host.setdefault(sh, {
         "host_names": set(),
@@ -325,6 +340,12 @@ def host_bucket(sh: str):
         "servers": set(),
         "cdns": set(),
         "titles": set(),
+        "ips": set(),
+        "cnames": set(),
+        "asns": set(),
+        "content_types": set(),
+        "methods": set(),
+        "response_times": set(),
     })
 
 with open(jsonl_p, "r", encoding="utf-8", errors="ignore") as fh:
@@ -353,6 +374,24 @@ with open(jsonl_p, "r", encoding="utf-8", errors="ignore") as fh:
         server = str(obj.get("webserver") or "").strip()
         cdn_name = str(obj.get("cdn_name") or "").strip()
         loc = str(obj.get("location") or "").strip()
+        content_type = str(obj.get("content_type") or obj.get("content-type") or "").strip()
+        method = str(obj.get("method") or "").strip().upper()
+        ip_values = obj.get("host_ip") or obj.get("ip") or obj.get("a") or []
+        cname_values = obj.get("cname") or []
+        ip_values = clean_values(ip_values)
+        cname_values = clean_values(cname_values)
+        asn_value = obj.get("asn")
+        if isinstance(asn_value, list):
+            asn_values = [format_asn(v) for v in asn_value if v not in (None, "")]
+        elif isinstance(asn_value, dict):
+            asn_values = [format_asn(asn_value)]
+        elif asn_value:
+            asn_values = [str(asn_value).strip()]
+        else:
+            asn_values = []
+        response_time = str(obj.get("time") or obj.get("response_time") or "").strip()
+        words = obj.get("words")
+        lines = obj.get("lines")
 
         meta = []
         if cl is not None:
@@ -367,6 +406,22 @@ with open(jsonl_p, "r", encoding="utf-8", errors="ignore") as fh:
             meta.append(f"cdn:{cdn_name}")
         if loc:
             meta.append(f"loc:{loc}")
+        if content_type:
+            meta.append(f"type:{content_type}")
+        if method:
+            meta.append(f"method:{method}")
+        if ip_values:
+            meta.append("ip:" + ",".join(sorted(set(ip_values))))
+        if cname_values:
+            meta.append("cname:" + ",".join(sorted(set(cname_values))))
+        if asn_values:
+            meta.append("asn:" + ",".join(sorted(set(asn_values))))
+        if response_time:
+            meta.append(f"time:{response_time}")
+        if words is not None:
+            meta.append(f"words:{words}")
+        if lines is not None:
+            meta.append(f"lines:{lines}")
         suffix = f" [{' | '.join(meta)}]" if meta else ""
         row = f"[{sc_int or '-'}] {url}{suffix}"
 
@@ -387,6 +442,15 @@ with open(jsonl_p, "r", encoding="utf-8", errors="ignore") as fh:
             hb["cdns"].add(cdn_name)
         if title:
             hb["titles"].add(title)
+        hb["ips"].update(ip_values)
+        hb["cnames"].update(cname_values)
+        hb["asns"].update(asn_values)
+        if content_type:
+            hb["content_types"].add(content_type)
+        if method:
+            hb["methods"].add(method)
+        if response_time:
+            hb["response_times"].add(response_time)
 
         if row not in seen_summary:
             seen_summary.add(row)
@@ -481,8 +545,28 @@ for sh, hb in sorted(by_host.items()):
         f"401+403 / 5xx: {len(hb['s401_403'])} / {len(hb['s5xx'])}",
         f"Servers      : {', '.join(sorted(hb['servers'])) or '-'}",
         f"CDNs         : {', '.join(sorted(hb['cdns'])) or '-'}",
+        f"IPs          : {', '.join(sorted(hb['ips'])) or '-'}",
+        f"CNAMEs       : {', '.join(sorted(hb['cnames'])) or '-'}",
+        f"ASNs         : {', '.join(sorted(hb['asns'])) or '-'}",
+        f"Content types: {', '.join(sorted(hb['content_types'])) or '-'}",
+        f"Methods      : {', '.join(sorted(hb['methods'])) or '-'}",
         f"Technologies : {', '.join(sorted(hb['tech'])) or '-'}",
     ]
+    timings = []
+    for value in hb["response_times"]:
+        match = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|s|m)?", value, re.IGNORECASE)
+        if not match:
+            continue
+        amount = float(match.group(1))
+        unit = (match.group(2) or "s").lower()
+        seconds = amount / 1000 if unit == "ms" else amount * 60 if unit == "m" else amount
+        timings.append((seconds, value))
+    if timings:
+        fastest = min(timings)[1]
+        slowest = max(timings)[1]
+        overview.append(f"Response time: {fastest} min / {slowest} max")
+    else:
+        overview.append("Response time: -")
     if hb["titles"]:
         overview.append("Titles       : " + " | ".join(sorted(hb["titles"])[:5]))
     write_lines(os.path.join(hdir, "overview.txt"), overview)
