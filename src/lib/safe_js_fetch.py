@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fetch one JavaScript URL without following redirects outside scan scope."""
 
+import http.client
 import os
 import re
 import socket
@@ -49,6 +50,8 @@ def load_scope(path):
 def host_in_scope(host, scope, target):
     if not host:
         return False
+    host = host.rstrip(".").lower()
+    target = target.rstrip(".").lower()
     return host in scope or host == target or host.endswith("." + target)
 
 
@@ -161,6 +164,9 @@ def fetch(url, scope_path, target, output_path):
     except ssl.SSLError:
         print("TLS certificate validation failed", file=sys.stderr)
         return 16
+    except http.client.HTTPException as exc:
+        print("incomplete or malformed HTTP response: " + type(exc).__name__, file=sys.stderr)
+        return 15
     except OSError as exc:
         print("network or file error: " + type(exc).__name__, file=sys.stderr)
         return 15

@@ -40,7 +40,6 @@ find "$js_beautified_dir" -type f \( -name '[0-9][0-9][0-9][0-9]_*.js' -o -name 
 find "$js_beautified_dir" -mindepth 1 -depth -type d -empty -delete 2>/dev/null || true
 
 sub_dir="${KARTOOS_SUBDOMAINS_DIR:-${KARTOOS_RUN_DIR}/recon/01-subdomains}"
-infra_dir="${KARTOOS_INFRA_DIR:-${KARTOOS_RUN_DIR}/recon/02-infrastructure}"
 scans_dir="${KARTOOS_SCANS_DIR:-${KARTOOS_RUN_DIR}/recon/03-scans}"
 
 stage1_httpx="${sub_dir}/logs/httpx_alive.txt"
@@ -48,17 +47,17 @@ stage1_httpx="${sub_dir}/logs/httpx_alive.txt"
 alive_http_file="${KARTOOS_ALIVE_HTTP_FILE:-${sub_dir}/alive_subdomains_http.txt}"
 alive_dns_file="${KARTOOS_ALIVE_DNS_FILE:-${sub_dir}/alive_subdomains_dns.txt}"
 all_subs_file="${KARTOOS_ALL_SUBDOMAINS_FILE:-${sub_dir}/all_subdomains.txt}"
-dnsx_jsonl="${infra_dir}/logs/dnsx.jsonl"
-[[ ! -s "$dnsx_jsonl" && -s "${infra_dir}/dnsx.jsonl" ]] && dnsx_jsonl="${infra_dir}/dnsx.jsonl"
 services_map="${scans_dir}/logs/services_map.txt"
 
 # Output artifacts: consolidated top-level files + per-host hosts/<host>/ + raw logs/
 katana_jsonl="${urls_logs}/katana.jsonl"
+katana_errors="${urls_logs}/katana_errors.log"
 katana_urls="${urls_logs}/katana_urls.txt"
 katana_forms="${urls_logs}/katana_forms.txt"
 katana_tech="${urls_logs}/katana_tech.txt"
 
 gau_urls="${urls_logs}/gau.txt"
+gau_errors="${urls_logs}/gau_errors.log"
 hist_merged="${urls_logs}/historical_urls.txt"
 
 all_urls_raw="${urls_logs}/all_urls_raw.txt"
@@ -67,10 +66,12 @@ all_urls_file="${urls_dir}/all_urls.txt"
 js_urls_file="${urls_dir}/all_js.txt"
 js_manifest="${js_logs}/js_manifest.tsv"
 jsluice_urls_jsonl="${urls_logs}/jsluice_urls.jsonl"
+jsluice_errors="${js_logs}/jsluice_errors.log"
 js_endpoints_file="${urls_logs}/js_endpoints.txt"
 js_endpoints_map="${js_root}/all_js_endpoints.txt"
 
 xnl_links="${urls_logs}/xnlinkfinder_links.txt"
+xnl_errors="${js_logs}/xnlinkfinder_errors.log"
 xnl_params="${urls_logs}/xnlinkfinder_params.txt"
 xnl_words="${js_logs}/xnlinkfinder_wordlist.txt"
 xnl_secrets="${js_logs}/xnlinkfinder_secrets.txt"
@@ -78,7 +79,9 @@ xnl_secrets="${js_logs}/xnlinkfinder_secrets.txt"
 jsluice_secrets_jsonl="${js_logs}/jsluice_secrets.jsonl"
 jsluice_secrets_txt="${js_logs}/jsluice_secrets.txt"
 gitleaks_json="${js_logs}/gitleaks.json"
+gitleaks_errors="${js_logs}/gitleaks_errors.log"
 trufflehog_jsonl="${js_logs}/trufflehog.jsonl"
+trufflehog_errors="${js_logs}/trufflehog_errors.log"
 secrets_summary="${js_root}/all_secrets.txt"
 
 ffuf_vhosts_jsonl="${content_logs}/ffuf_vhosts.jsonl"
@@ -111,9 +114,11 @@ graphql_cop_summary="${content_dir}/all_graphql_issues.txt"
 : > "$js_fetch_skips_file"
 : > "$js_fetch_summary_file"
 : > "$jsluice_urls_jsonl"
+: > "$jsluice_errors"
 : > "$js_endpoints_file"
 : > "$js_endpoints_map"
 : > "$xnl_links"
+: > "$xnl_errors"
 : > "$xnl_params"
 : > "$xnl_words"
 : > "$xnl_secrets"
@@ -205,6 +210,9 @@ x8_per_url_timeout=90
 kr_conn=1
 kr_hosts=1
 kr_timeout=600
+uro_timeout=60
+jsluice_file_timeout=15
+gitleaks_timeout=180
 
 case "$KARTOOS_MODE" in
   quick)
@@ -231,6 +239,8 @@ case "$KARTOOS_MODE" in
     kr_conn=1
     kr_hosts=1
     kr_timeout=120
+    jsluice_file_timeout=8
+    gitleaks_timeout=90
     ;;
   standard)
     vhosts_slice_limit=0
@@ -256,6 +266,8 @@ case "$KARTOOS_MODE" in
     kr_conn=1
     kr_hosts=1
     kr_timeout=600
+    jsluice_file_timeout=15
+    gitleaks_timeout=180
     ;;
   deep)
     vhosts_slice_limit=0
@@ -281,6 +293,8 @@ case "$KARTOOS_MODE" in
     kr_conn=1
     kr_hosts=1
     kr_timeout=900
+    jsluice_file_timeout=20
+    gitleaks_timeout=300
     ;;
 esac
 
@@ -300,6 +314,8 @@ if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   kr_conn=1
   kr_hosts=1
   kr_timeout=120
+  jsluice_file_timeout=8
+  gitleaks_timeout=90
 fi
 
 _prepare_seeds() {
@@ -449,33 +465,14 @@ PY
 
   # Build prioritized Katana target list & unique VHost origin URLs (root domain first)
   if [[ -s "$live_http_urls" ]]; then
-    python3 - "$live_http_urls" "$dnsx_jsonl" "$target" "$max_vhost_origins" "$vhost_origins" "$max_katana_targets" "$katana_targets" <<'PY'
-import json
+    python3 - "$live_http_urls" "$target" "$max_vhost_origins" "$vhost_origins" "$max_katana_targets" "$katana_targets" <<'PY'
 import sys
 import urllib.parse
 
-urls_path, dnsx_path, target, limit_s, out_path, kat_limit_s, kat_out_path = sys.argv[1:8]
+urls_path, target, limit_s, out_path, kat_limit_s, kat_out_path = sys.argv[1:7]
 limit = int(limit_s)
 kat_limit = int(kat_limit_s)
 target = target.lower()
-
-host_ips = {}
-try:
-    with open(dnsx_path, "r", encoding="utf-8", errors="ignore") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            h = (obj.get("host") or "").strip().lower()
-            ips = sorted(set((obj.get("a") or []) + (obj.get("aaaa") or [])))
-            if h and ips:
-                host_ips[h] = ips[0]
-except FileNotFoundError:
-    pass
 
 candidates = []
 with open(urls_path, "r", encoding="utf-8", errors="ignore") as fh:
@@ -483,11 +480,17 @@ with open(urls_path, "r", encoding="utf-8", errors="ignore") as fh:
         u = line.strip()
         if not u:
             continue
-        p = urllib.parse.urlparse(u)
+        try:
+            p = urllib.parse.urlparse(u)
+            port = p.port
+        except ValueError:
+            continue
         if not p.scheme or not p.hostname:
             continue
         host = p.hostname.lower()
-        port = p.port or (443 if p.scheme == "https" else 80)
+        if host != target and not host.endswith("." + target):
+            continue
+        port = port or (443 if p.scheme == "https" else 80)
         prio = 0 if host == target else (1 if host == f"www.{target}" else 2 + host.count("."))
         if p.scheme == "https":
             prio -= 0.1
@@ -498,8 +501,9 @@ candidates.sort(key=lambda x: (x[0], x[1]))
 seen_keys = set()
 selected = []
 for _, u, scheme, host, port in candidates:
-    origin_id = host_ips.get(host, host)
-    key = (scheme, origin_id, port)
+    # Separate virtual hosts can share an IP (CDNs and shared hosting). Keep
+    # each hostname as its own crawl and VHost-fuzzing origin.
+    key = (scheme, host, port)
     if key in seen_keys:
         continue
     seen_keys.add(key)
@@ -575,42 +579,37 @@ _run_katana() {
 
   local kat_rc=0
   kartoos_ui_tool_start "katana"
-  KARTOOS_TOOL_TIMEOUT="$katana_hard_timeout" kartoos_run_tool katana -list "$katana_targets" "${katana_args[@]}" -duc -nc -silent -o "$katana_jsonl" </dev/null >/dev/null 2>&1 || kat_rc=$?
-  if kartoos_tool_was_interrupted "$kat_rc"; then
-    if [[ -s "$katana_jsonl" ]]; then
-      (jq -r 'select((.error // "") == "") | .request.endpoint // empty' "$katana_jsonl" 2>/dev/null || true) \
-        | grep -E '^https?://' \
-        | awk '!seen[$0]++' > "$katana_urls" || true
-      [[ -s "$katana_urls" ]] && crawl_count="$(wc -l < "$katana_urls" | tr -d '[:space:]')"
-    fi
-    kartoos_ui_tool_skip "katana" "Ctrl+C"
-  elif [[ "$kat_rc" -eq 0 ]] || [[ "$kat_rc" -eq 124 && -s "$katana_jsonl" ]]; then
-    if [[ -s "$katana_jsonl" ]]; then
-      (jq -r 'select((.error // "") == "") | .request.endpoint // empty' "$katana_jsonl" 2>/dev/null || true) \
+  KARTOOS_TOOL_TIMEOUT="$katana_hard_timeout" kartoos_run_tool katana -list "$katana_targets" "${katana_args[@]}" -duc -nc -silent -o "$katana_jsonl" </dev/null >/dev/null 2>"$katana_errors" || kat_rc=$?
+  if [[ -s "$katana_jsonl" ]]; then
+    (jq -r 'select((.error // "") == "") | .request.endpoint // empty' "$katana_jsonl" 2>/dev/null || true) \
         | grep -E '^https?://' \
         | awk '!seen[$0]++' > "$katana_urls" || true
 
-      (jq -r '
+    (jq -r '
         select(.response.forms != null and (.response.forms | length) > 0) |
         .request.endpoint as $src |
         .response.forms[] |
         "[\(.method // "GET")] \(.action // $src) <- params: \((.parameters // []) | join(", ")) (from \($src))"
       ' "$katana_jsonl" 2>/dev/null || true) | sort -u > "$katana_forms" || true
 
-      (jq -r '
+    (jq -r '
         select(.response.technologies != null and (.response.technologies | length) > 0) |
         "\(.request.endpoint // "-") -> \((.response.technologies // []) | join(", "))"
       ' "$katana_jsonl" 2>/dev/null || true) | sort -u > "$katana_tech" || true
-    fi
+  fi
 
-    if [[ -s "$katana_urls" ]]; then
-      crawl_count="$(wc -l < "$katana_urls" | tr -d '[:space:]')"
-    fi
+  if [[ -s "$katana_urls" ]]; then
+    crawl_count="$(wc -l < "$katana_urls" | tr -d '[:space:]')"
+  fi
+  if kartoos_tool_was_interrupted "$kat_rc"; then
+    kartoos_ui_tool_skip "katana" "Ctrl+C; ${crawl_count} urls kept"
+  elif [[ "$kat_rc" -eq 0 ]]; then
     kartoos_ui_tool_done "katana" "${crawl_count} urls"
+  elif kartoos_tool_was_timed_out "$kat_rc"; then
+    kartoos_ui_tool_timeout "katana" "partial: ${crawl_count} urls"
   else
-    : > "$katana_jsonl"
-    : > "$katana_urls"
     tool_failures=$((tool_failures + 1))
+    kartoos_log "katana" "exit code ${kat_rc}; kept ${crawl_count} urls; see ${katana_errors}"
     kartoos_ui_tool_fail "katana"
   fi
 }
@@ -620,22 +619,21 @@ _run_historical_urls() {
   : > "$gau_raw"
   local gau_rc=0
   kartoos_ui_tool_start "gau"
-  ( printf '%s\n' "$target" | KARTOOS_TOOL_TIMEOUT="$gau_hard_timeout" kartoos_run_tool gau "${gau_args[@]}" > "$gau_raw" 2>/dev/null ) || gau_rc=$?
+  ( printf '%s\n' "$target" | KARTOOS_TOOL_TIMEOUT="$gau_hard_timeout" kartoos_run_tool gau "${gau_args[@]}" > "$gau_raw" 2>"$gau_errors" ) || gau_rc=$?
+  if [[ -s "$gau_raw" ]]; then
+    grep -E '^https?://' "$gau_raw" | tr -d '\r' | awk '!seen[$0]++' > "$gau_urls" || true
+  fi
+  local g_count=0
+  [[ -s "$gau_urls" ]] && g_count="$(wc -l < "$gau_urls" | tr -d '[:space:]')"
   if kartoos_tool_was_interrupted "$gau_rc"; then
-    if [[ -s "$gau_raw" ]]; then
-      grep -E '^https?://' "$gau_raw" | tr -d '\r' | awk '!seen[$0]++' > "$gau_urls" || true
-    fi
-    kartoos_ui_tool_skip "gau" "Ctrl+C"
-  elif [[ "$gau_rc" -eq 0 ]] || [[ "$gau_rc" -eq 124 && -s "$gau_raw" ]]; then
-    if [[ -s "$gau_raw" ]]; then
-      grep -E '^https?://' "$gau_raw" | tr -d '\r' | awk '!seen[$0]++' > "$gau_urls" || true
-    fi
-    local g_count=0
-    [[ -s "$gau_urls" ]] && g_count="$(wc -l < "$gau_urls" | tr -d '[:space:]')"
+    kartoos_ui_tool_skip "gau" "Ctrl+C; ${g_count} urls kept"
+  elif [[ "$gau_rc" -eq 0 ]]; then
     kartoos_ui_tool_done "gau" "${g_count} urls"
+  elif kartoos_tool_was_timed_out "$gau_rc"; then
+    kartoos_ui_tool_timeout "gau" "partial: ${g_count} urls"
   else
-    : > "$gau_urls"
     tool_failures=$((tool_failures + 1))
+    kartoos_log "gau" "exit code ${gau_rc}; kept ${g_count} urls; see ${gau_errors}"
     kartoos_ui_tool_fail "gau"
   fi
 
@@ -658,19 +656,25 @@ _run_uro_dedup() {
 
   local uro_rc=0
   kartoos_ui_tool_start "uro"
-  uro -i "$all_urls_raw" -o "$all_urls_file" >/dev/null 2>&1 || uro_rc=$?
+  KARTOOS_TOOL_TIMEOUT="$uro_timeout" kartoos_run_tool uro -i "$all_urls_raw" -o "$all_urls_file" >/dev/null 2>&1 || uro_rc=$?
   if kartoos_tool_was_interrupted "$uro_rc"; then
-    cp -f "$all_urls_raw" "$all_urls_file"
+    [[ -s "$all_urls_file" ]] || cp -f "$all_urls_raw" "$all_urls_file"
     [[ -s "$all_urls_file" ]] && uro_count="$(wc -l < "$all_urls_file" | tr -d '[:space:]')"
     kartoos_ui_tool_skip "uro" "Ctrl+C"
+  elif kartoos_tool_was_timed_out "$uro_rc"; then
+    [[ -s "$all_urls_file" ]] || cp -f "$all_urls_raw" "$all_urls_file"
+    [[ -s "$all_urls_file" ]] && uro_count="$(wc -l < "$all_urls_file" | tr -d '[:space:]')"
+    kartoos_ui_tool_timeout "uro" "partial: ${uro_count} urls"
   elif [[ "$uro_rc" -eq 0 ]]; then
     if [[ -s "$all_urls_file" ]]; then
       uro_count="$(wc -l < "$all_urls_file" | tr -d '[:space:]')"
     fi
     kartoos_ui_tool_done "uro" "${uro_count} urls"
   else
-    cp -f "$all_urls_raw" "$all_urls_file"
+    [[ -s "$all_urls_file" ]] || cp -f "$all_urls_raw" "$all_urls_file"
+    [[ -s "$all_urls_file" ]] && uro_count="$(wc -l < "$all_urls_file" | tr -d '[:space:]')"
     tool_failures=$((tool_failures + 1))
+    kartoos_log "uro" "exit code ${uro_rc}; kept ${uro_count} urls"
     kartoos_ui_tool_fail "uro"
   fi
 }
@@ -688,17 +692,17 @@ scope = set()
 try:
     with open(scope_p, "r", encoding="utf-8", errors="ignore") as fh:
         for line in fh:
-            h = line.strip().lower()
+            h = line.strip().rstrip(".").lower()
             if h:
                 scope.add(h)
 except FileNotFoundError:
     pass
 
-target_l = target.lower()
+target_l = target.rstrip(".").lower()
 js_re = re.compile(r"\.(?:m?js)(?:$|[?#])", re.IGNORECASE)
 
 def in_scope(host: str) -> bool:
-    h = (host or "").lower()
+    h = (host or "").lower().rstrip(".")
     if not h:
         return False
     if h in scope:
@@ -743,15 +747,15 @@ for src_p in (katana_p, hist_p):
                     if not base.endswith((".js", ".mjs")):
                         base += ".js"
                     js_host = re.sub(r"[^A-Za-z0-9._-]+", "_", host).strip(".") or "unknown"
-                    origin_u = f"{scheme}://{authority}"
-                    ordered.append((js_host, base, origin_u, canonical_u))
+                    resolve_base = urllib.parse.urljoin(canonical_u, ".")
+                    ordered.append((js_host, base, canonical_u, resolve_base))
     except FileNotFoundError:
         pass
 
 with open(out_p, "w", encoding="utf-8") as out, open(plan_p, "w", encoding="utf-8") as fp:
-    for js_host, base, origin_u, u in ordered:
+    for js_host, base, u, resolve_base in ordered:
         out.write(u + "\n")
-        fp.write(f"{js_host}\t{base}\t{origin_u}\t{u}\n")
+        fp.write(f"{js_host}\t{base}\t{u}\t{resolve_base}\n")
 PY
 
   if [[ ! -s "$js_urls_file" ]]; then
@@ -778,18 +782,19 @@ PY
   local js_fetch_workers=3
   [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]] && js_fetch_workers=2
   js_plan_count="$(wc -l < "$js_fetch_plan" | tr -d '[:space:]')"
-  local -a js_batch_pids=() js_batch_results=() js_batch_files=() js_batch_urls=() js_batch_origins=() js_batch_hosts=()
+  local -a js_batch_pids=() js_batch_results=() js_batch_files=() js_batch_urls=() js_batch_bases=() js_batch_hosts=()
 
   _js_fetch_worker() {
-    local prefix="$1" host="$2" base_name="$3" js_url="$4" origin_url="$5" result_file="$6"
+    local prefix="$1" host="$2" base_name="$3" js_url="$4" result_file="$5"
     local tmp_raw="${stage_tmp}/raw_${prefix}_${base_name}"
+    local tmp_part="${tmp_raw}.part"
     local error_file="${result_file}.error"
     local result_tmp="${result_file}.tmp"
     local b_dir="${js_beautified_dir}/${host}"
     local b_file="${b_dir}/${prefix}_${base_name}"
     local fetch_rc=0 fmt_rc=0 status="failed" fmt_fallback=0
     mkdir -p "$b_dir"
-    rm -f -- "$tmp_raw" "$b_file" "$error_file" "$result_file" "$result_tmp"
+    rm -f -- "$tmp_raw" "$tmp_part" "$b_file" "$error_file" "$result_file" "$result_tmp"
 
     KARTOOS_ACTIVE_TOOL="js-fetch" _kartoos_run_controlled timeout --foreground -k 2 15 \
       python3 "$js_fetch_helper" "$js_url" "$scope_domains" "$target" "$tmp_raw" 2>"$error_file" || fetch_rc=$?
@@ -799,7 +804,7 @@ PY
       case "$fetch_rc" in
         0)
           if [[ -s "$tmp_raw" ]]; then
-            KARTOOS_ACTIVE_TOOL="js-fetch" _kartoos_run_controlled timeout --foreground -k 2 30 \
+            KARTOOS_ACTIVE_TOOL="js-fetch" _kartoos_run_controlled timeout --foreground -k 2 "$jsluice_file_timeout" \
               jsluice format "$tmp_raw" > "$b_file" 2>>"$error_file" || fmt_rc=$?
             if kartoos_tool_was_interrupted "$fmt_rc"; then
               status="interrupted"
@@ -817,15 +822,15 @@ PY
         10) status="blocked" ;;
         11) status="html" ;;
         12) status="oversized" ;;
-        14|124) status="timeout" ;;
+        14|124|137) status="timeout" ;;
         *) status="failed" ;;
       esac
     fi
 
     if [[ "$status" != "ok" && "$status" != "format-fallback" ]]; then
-      rm -f -- "$tmp_raw" "$b_file"
+      rm -f -- "$tmp_raw" "$tmp_part" "$b_file"
     else
-      rm -f -- "$tmp_raw"
+      rm -f -- "$tmp_raw" "$tmp_part"
     fi
     printf '%s\t%s\t%s\n' "$status" "$fetch_rc" "$fmt_fallback" > "$result_tmp"
     mv -f -- "$result_tmp" "$result_file"
@@ -853,7 +858,7 @@ PY
       fi
       case "$status" in
         ok|format-fallback)
-          printf '%s\t%s\t%s\n' "${js_batch_files[$idx]}" "${js_batch_urls[$idx]}" "${js_batch_origins[$idx]}" >> "$js_manifest"
+          printf '%s\t%s\t%s\n' "${js_batch_files[$idx]}" "${js_batch_urls[$idx]}" "${js_batch_bases[$idx]}" >> "$js_manifest"
           js_dl_count=$((js_dl_count + 1))
           if [[ "$status" == "format-fallback" ]]; then
             js_format_fallbacks=$((js_format_fallbacks + 1))
@@ -914,7 +919,7 @@ PY
     js_batch_results=()
     js_batch_files=()
     js_batch_urls=()
-    js_batch_origins=()
+    js_batch_bases=()
     js_batch_hosts=()
     KARTOOS_CENTRAL_PAUSE=0
     export KARTOOS_CENTRAL_PAUSE
@@ -927,7 +932,7 @@ PY
   KARTOOS_PARALLEL_GROUP=1
   KARTOOS_CENTRAL_PAUSE=1
   export KARTOOS_PARALLEL_GROUP KARTOOS_CENTRAL_PAUSE
-  while IFS=$'\t' read -r js_host base_name origin_url js_url; do
+  while IFS=$'\t' read -r js_host base_name js_url resolve_base; do
     [[ -z "$js_url" ]] && continue
     [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && { js_fetch_interrupted=1; break; }
     (( attempted >= max_js_download )) && break
@@ -936,13 +941,13 @@ PY
     printf -v prefix '%04d' "$attempted"
     result_file="${stage_tmp}/js_fetch_result_${prefix}.tsv"
     b_file="${js_beautified_dir}/${js_host}/${prefix}_${base_name}"
-    _js_fetch_worker "$prefix" "$js_host" "$base_name" "$js_url" "$origin_url" "$result_file" &
+    _js_fetch_worker "$prefix" "$js_host" "$base_name" "$js_url" "$result_file" &
     js_batch_pids+=("$!")
     KARTOOS_ACTIVE_PARALLEL_PIDS+=("$!")
     js_batch_results+=("$result_file")
     js_batch_files+=("$b_file")
     js_batch_urls+=("$js_url")
-    js_batch_origins+=("$origin_url")
+    js_batch_bases+=("$resolve_base")
     js_batch_hosts+=("$js_host")
     if (( ${#js_batch_pids[@]} >= js_fetch_workers )); then
       _finish_js_fetch_batch
@@ -1009,22 +1014,45 @@ PY
   : > "$jsluice_raw_map"
 
   kartoos_ui_tool_start "jsluice"
-  while IFS=$'\t' read -r js_file_path js_url origin_url; do
+  while IFS=$'\t' read -r js_file_path js_url resolve_base; do
     [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && { jsluice_interrupted=1; break; }
     [[ -z "$js_file_path" || ! -s "$js_file_path" ]] && continue
     local single_u="${stage_tmp}/jsl_u.jsonl"
     local single_s="${stage_tmp}/jsl_s.jsonl"
     local jsl_u_rc=0
-    jsluice urls -R "$origin_url" -u "$js_file_path" > "$single_u" 2>/dev/null || jsl_u_rc=$?
-    if kartoos_tool_was_interrupted "$jsl_u_rc"; then
-      jsluice_interrupted=1
-      break
-    elif [[ "$jsl_u_rc" -eq 0 ]]; then
-      if [[ -s "$single_u" ]]; then
-        python3 - "$single_u" "$js_url" "$jsluice_urls_jsonl" "$jsluice_raw_eps" "$jsluice_raw_map" <<'PY'
-import json, sys
+    KARTOOS_ACTIVE_TOOL="jsluice" _kartoos_run_controlled timeout --foreground -k 2 "$jsluice_file_timeout" \
+      jsluice urls -R "$resolve_base" "$js_file_path" > "$single_u" 2>>"$jsluice_errors" || jsl_u_rc=$?
+    if [[ "$jsl_u_rc" -ne 0 ]] && ! kartoos_tool_was_interrupted "$jsl_u_rc"; then
+      jsluice_failed=1
+      printf '[urls] exit %s for %s\n' "$jsl_u_rc" "$js_url" >> "$jsluice_errors"
+    fi
+    if [[ -s "$single_u" ]]; then
+        python3 - "$single_u" "$js_url" "$scope_domains" "$target" "$jsluice_urls_jsonl" "$jsluice_raw_eps" "$jsluice_raw_map" <<'PY'
+import json, sys, urllib.parse
 
-u_path, js_url, out_jsonl, out_eps, out_map = sys.argv[1:6]
+u_path, js_url, scope_path, target, out_jsonl, out_eps, out_map = sys.argv[1:8]
+scope = set()
+try:
+    with open(scope_path, "r", encoding="utf-8", errors="ignore") as fh:
+        scope = {line.strip().rstrip(".").lower() for line in fh if line.strip()}
+except OSError:
+    pass
+target = target.rstrip(".").lower()
+
+def in_scope(url):
+    try:
+        p = urllib.parse.urlsplit(url)
+        host = (p.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
+    return (
+        p.scheme in ("http", "https") and bool(host)
+        and p.username is None and p.password is None
+        and (
+            host in scope or host == target or host.endswith("." + target)
+        )
+    )
+
 with open(u_path, "r", encoding="utf-8", errors="ignore") as fh, \
      open(out_jsonl, "a", encoding="utf-8") as fj, \
      open(out_eps, "a", encoding="utf-8") as fe, \
@@ -1037,11 +1065,22 @@ with open(u_path, "r", encoding="utf-8", errors="ignore") as fh, \
             obj = json.loads(line)
         except Exception:
             continue
+        if not isinstance(obj, dict):
+            continue
         obj["source_js"] = js_url
-        fj.write(json.dumps(obj) + "\n")
-        ep = (obj.get("url") or "").strip()
+        ep = str(obj.get("url") or "").strip()
         if not ep:
             continue
+        try:
+            ep = urllib.parse.urljoin(js_url, ep)
+            if not in_scope(ep):
+                continue
+            parsed_ep = urllib.parse.urlsplit(ep)
+            ep = urllib.parse.urlunsplit((parsed_ep.scheme, parsed_ep.netloc, parsed_ep.path, parsed_ep.query, ""))
+        except ValueError:
+            continue
+        obj["url"] = ep
+        fj.write(json.dumps(obj) + "\n")
         fe.write(ep + "\n")
         method = (obj.get("method") or "").upper()
         qparams = obj.get("queryParams") or []
@@ -1056,17 +1095,20 @@ with open(u_path, "r", encoding="utf-8", errors="ignore") as fh, \
         suffix = f" [{' | '.join(meta)}]" if meta else ""
         fm.write(f"{js_url} -> {ep}{suffix} [jsluice]\n")
 PY
-      fi
-    else
-      jsluice_failed=1
+    fi
+    if kartoos_tool_was_interrupted "$jsl_u_rc"; then
+      jsluice_interrupted=1
+      break
     fi
 
     local jsl_s_rc=0
-    jsluice secrets "$js_file_path" > "$single_s" 2>/dev/null || jsl_s_rc=$?
-    if kartoos_tool_was_interrupted "$jsl_s_rc"; then
-      jsluice_interrupted=1
-      break
-    elif [[ "$jsl_s_rc" -eq 0 && -s "$single_s" ]]; then
+    KARTOOS_ACTIVE_TOOL="jsluice" _kartoos_run_controlled timeout --foreground -k 2 "$jsluice_file_timeout" \
+      jsluice secrets "$js_file_path" > "$single_s" 2>>"$jsluice_errors" || jsl_s_rc=$?
+    if [[ "$jsl_s_rc" -ne 0 ]] && ! kartoos_tool_was_interrupted "$jsl_s_rc"; then
+      jsluice_failed=1
+      printf '[secrets] exit %s for %s\n' "$jsl_s_rc" "$js_url" >> "$jsluice_errors"
+    fi
+    if [[ -s "$single_s" ]]; then
       python3 - "$single_s" "$js_url" "$jsluice_secrets_jsonl" "$jsluice_secrets_txt" <<'PY'
 import json, sys
 
@@ -1082,12 +1124,18 @@ with open(s_path, "r", encoding="utf-8", errors="ignore") as fh, \
             obj = json.loads(line)
         except Exception:
             continue
+        if not isinstance(obj, dict):
+            continue
         obj["source_js"] = js_url
         fj.write(json.dumps(obj) + "\n")
         kind = obj.get("kind") or "secret"
         sev = obj.get("severity") or "info"
         ft.write(f"[{sev}] {kind} in {js_url}\n")
 PY
+    fi
+    if kartoos_tool_was_interrupted "$jsl_s_rc"; then
+      jsluice_interrupted=1
+      break
     fi
   done < "$js_manifest"
 
@@ -1099,8 +1147,9 @@ PY
 
   if [[ "$jsluice_interrupted" -eq 1 ]]; then
     kartoos_ui_tool_skip "jsluice" "Ctrl+C"
-  elif [[ "$jsluice_failed" -eq 1 && "$jsl_ep_cnt" -eq 0 && "$jsl_sec_cnt" -eq 0 ]]; then
+  elif [[ "$jsluice_failed" -eq 1 ]]; then
     tool_failures=$((tool_failures + 1))
+    _kartoos_append_log "[jsluice] one or more JavaScript files failed analysis; kept ${jsl_ep_cnt} endpoints and ${jsl_sec_cnt} secrets; see ${jsluice_errors}"
     kartoos_ui_tool_fail "jsluice"
   else
     kartoos_ui_tool_done "jsluice" "${jsl_ep_cnt} endpoints, ${jsl_sec_cnt} secrets"
@@ -1110,26 +1159,22 @@ PY
   local -a xnl_args=(-i "$js_scan_dir" -sf "$scope_domains" -orig -nb -ow -o "$xnl_links" -op "$xnl_params" -owl "$xnl_words" -os "$xnl_secrets")
   local xnl_rc=0
   kartoos_ui_tool_start "xnlinkfinder"
-  _kartoos_run_controlled timeout --foreground -k 3 "$xnl_timeout" xnlinkfinder "${xnl_args[@]}" </dev/null >/dev/null 2>&1 || xnl_rc=$?
-  if kartoos_tool_was_interrupted "$xnl_rc"; then
-    [[ -s "$js_endpoints_file" ]] && js_ep_count="$(wc -l < "$js_endpoints_file" | tr -d '[:space:]')"
-    kartoos_ui_tool_skip "xnlinkfinder" "Ctrl+C"
-  elif [[ "$xnl_rc" -eq 0 ]] || [[ "$xnl_rc" -eq 124 && -s "$xnl_links" ]]; then
-    if [[ -s "$xnl_links" ]]; then
-      python3 - "$xnl_links" "$js_manifest" "$scope_domains" "$target" "$js_endpoints_file" "$js_endpoints_map" <<'PY'
+  _kartoos_run_controlled timeout --foreground -k 3 "$xnl_timeout" xnlinkfinder "${xnl_args[@]}" </dev/null >/dev/null 2>"$xnl_errors" || xnl_rc=$?
+  if [[ -s "$xnl_links" ]]; then
+    python3 - "$xnl_links" "$js_manifest" "$scope_domains" "$target" "$js_endpoints_file" "$js_endpoints_map" <<'PY'
 import os, re, sys, urllib.parse
 
 xnl_path, manifest_path, scope_path, target, eps_path, map_path = sys.argv[1:7]
-target_l = target.strip().lower()
+target_l = target.strip().rstrip(".").lower()
 scope = set()
 try:
     with open(scope_path, "r", encoding="utf-8", errors="ignore") as fh:
-        scope = {l.strip().lower() for l in fh if l.strip()}
+        scope = {l.strip().rstrip(".").lower() for l in fh if l.strip()}
 except FileNotFoundError:
     pass
 
 def in_scope(host: str) -> bool:
-    h = (host or "").strip().lower()
+    h = (host or "").strip().rstrip(".").lower()
     if not h:
         return False
     if h in scope:
@@ -1179,14 +1224,28 @@ with open(xnl_path, "r", encoding="utf-8", errors="ignore") as fh:
             origin = file_to_url.get(origin_raw) or file_to_url.get(os.path.basename(origin_raw)) or origin_raw
         if not ep:
             continue
-        if ep.startswith(("http://", "https://")):
-            eh = (urllib.parse.urlparse(ep).hostname or "").lower()
-            if not in_scope(eh):
+        try:
+            parsed_ep = urllib.parse.urlsplit(ep)
+        except ValueError:
+            continue
+        if parsed_ep.scheme.lower() not in ("http", "https") and origin.lower().startswith(("http://", "https://")):
+            try:
+                ep = urllib.parse.urljoin(origin, ep)
+            except ValueError:
                 continue
-        elif ep.startswith("/") and origin.startswith(("http://", "https://")):
-            op = urllib.parse.urlparse(origin)
-            if op.scheme and op.netloc:
-                ep = f"{op.scheme}://{op.netloc}{ep}"
+        try:
+            parsed_ep = urllib.parse.urlsplit(ep)
+            eh = (parsed_ep.hostname or "").lower()
+        except ValueError:
+            continue
+        if (
+            parsed_ep.scheme.lower() not in ("http", "https")
+            or parsed_ep.username is not None
+            or parsed_ep.password is not None
+            or not in_scope(eh)
+        ):
+            continue
+        ep = urllib.parse.urlunsplit((parsed_ep.scheme.lower(), parsed_ep.netloc, parsed_ep.path, parsed_ep.query, ""))
         if ep not in existing_eps:
             existing_eps.add(ep)
             new_eps.append(ep)
@@ -1204,34 +1263,51 @@ if new_map:
         for ml in new_map:
             fm.write(ml + "\n")
 PY
-    fi
-    [[ -s "$js_endpoints_map" ]] && sort -u -o "$js_endpoints_map" "$js_endpoints_map"
-    [[ -s "$js_endpoints_file" ]] && js_ep_count="$(wc -l < "$js_endpoints_file" | tr -d '[:space:]')"
-    local xnl_cnt=0
-    [[ -s "$xnl_links" ]] && xnl_cnt="$(wc -l < "$xnl_links" | tr -d '[:space:]')"
+  fi
+  [[ -s "$js_endpoints_map" ]] && sort -u -o "$js_endpoints_map" "$js_endpoints_map"
+  [[ -s "$js_endpoints_file" ]] && js_ep_count="$(wc -l < "$js_endpoints_file" | tr -d '[:space:]')"
+  local xnl_cnt=0
+  [[ -s "$xnl_links" ]] && xnl_cnt="$(wc -l < "$xnl_links" | tr -d '[:space:]')"
+  if kartoos_tool_was_interrupted "$xnl_rc"; then
+    kartoos_ui_tool_skip "xnlinkfinder" "Ctrl+C; ${xnl_cnt} links kept"
+  elif [[ "$xnl_rc" -eq 0 ]]; then
     kartoos_ui_tool_done "xnlinkfinder" "${xnl_cnt} links"
+  elif kartoos_tool_was_timed_out "$xnl_rc"; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_log "xnlinkfinder" "timed out; kept ${xnl_cnt} links; see ${xnl_errors}"
+    kartoos_ui_tool_timeout "xnlinkfinder" "partial: ${xnl_cnt} links"
   else
     tool_failures=$((tool_failures + 1))
+    kartoos_log "xnlinkfinder" "exit code ${xnl_rc}; kept ${xnl_cnt} links; see ${xnl_errors}"
     kartoos_ui_tool_fail "xnlinkfinder"
-    [[ -s "$js_endpoints_file" ]] && js_ep_count="$(wc -l < "$js_endpoints_file" | tr -d '[:space:]')"
   fi
 
   # 4. gitleaks secret detection on downloaded JS
   local gl_rc=0
   kartoos_ui_tool_start "gitleaks"
-  gitleaks detect --no-git -s "$js_scan_dir" -f json -r "$gitleaks_json" --exit-code 0 --no-banner </dev/null >/dev/null 2>&1 || gl_rc=$?
+  KARTOOS_TOOL_TIMEOUT="$gitleaks_timeout" kartoos_run_tool gitleaks detect --no-git -s "$js_scan_dir" -f json -r "$gitleaks_json" --exit-code 0 --no-banner </dev/null >/dev/null 2>"$gitleaks_errors" || gl_rc=$?
+  local gl_cnt=0 gl_json_valid=1
+  if [[ -s "$gitleaks_json" ]]; then
+    if jq -e 'type == "array"' "$gitleaks_json" >/dev/null 2>&1; then
+      gl_cnt="$(jq 'length' "$gitleaks_json" 2>/dev/null || echo 0)"
+    else
+      gl_json_valid=0
+    fi
+  fi
   if kartoos_tool_was_interrupted "$gl_rc"; then
     printf '[]\n' > "$gitleaks_json"
     kartoos_ui_tool_skip "gitleaks" "Ctrl+C"
-  elif [[ "$gl_rc" -eq 0 ]]; then
-    local gl_cnt=0
-    if [[ -s "$gitleaks_json" ]]; then
-      gl_cnt="$(jq 'if type == "array" then length else 0 end' "$gitleaks_json" 2>/dev/null || echo 0)"
-    fi
+  elif [[ "$gl_rc" -eq 0 && "$gl_json_valid" -eq 1 ]]; then
     kartoos_ui_tool_done "gitleaks" "${gl_cnt} findings"
+  elif kartoos_tool_was_timed_out "$gl_rc"; then
+    [[ "$gl_json_valid" -eq 1 ]] || { printf '[]\n' > "$gitleaks_json"; gl_cnt=0; }
+    tool_failures=$((tool_failures + 1))
+    kartoos_log "gitleaks" "timed out; kept ${gl_cnt} findings; see ${gitleaks_errors}"
+    kartoos_ui_tool_timeout "gitleaks" "partial: ${gl_cnt} findings"
   else
     printf '[]\n' > "$gitleaks_json"
     tool_failures=$((tool_failures + 1))
+    kartoos_log "gitleaks" "exit code ${gl_rc}; see ${gitleaks_errors}"
     kartoos_ui_tool_fail "gitleaks"
   fi
 
@@ -1239,22 +1315,25 @@ PY
   local th_raw="${stage_tmp}/trufflehog.raw"
   local th_rc=0
   kartoos_ui_tool_start "trufflehog"
-  KARTOOS_TOOL_TIMEOUT="$trufflehog_timeout" kartoos_run_tool trufflehog filesystem --log-level=-1 --no-verification --no-color -j "$js_scan_dir" </dev/null > "$th_raw" 2>/dev/null || th_rc=$?
-  if kartoos_tool_was_interrupted "$th_rc"; then
-    : > "$trufflehog_jsonl"
-    kartoos_ui_tool_skip "trufflehog" "Ctrl+C"
-  elif [[ "$th_rc" -eq 0 ]] || [[ "$th_rc" -eq 124 && -s "$th_raw" ]]; then
-    if [[ -s "$th_raw" ]]; then
-      (jq -c 'select(.DetectorName != null)' "$th_raw" 2>/dev/null || true) > "$trufflehog_jsonl"
-    else
-      : > "$trufflehog_jsonl"
-    fi
-    local th_cnt=0
-    [[ -s "$trufflehog_jsonl" ]] && th_cnt="$(wc -l < "$trufflehog_jsonl" | tr -d '[:space:]')"
-    kartoos_ui_tool_done "trufflehog" "${th_cnt} findings"
+  KARTOOS_TOOL_TIMEOUT="$trufflehog_timeout" kartoos_run_tool trufflehog filesystem --log-level=-1 --no-verification --no-color -j "$js_scan_dir" </dev/null > "$th_raw" 2>"$trufflehog_errors" || th_rc=$?
+  if [[ -s "$th_raw" ]]; then
+    (jq -c 'select(.DetectorName != null)' "$th_raw" 2>/dev/null || true) > "$trufflehog_jsonl"
   else
     : > "$trufflehog_jsonl"
+  fi
+  local th_cnt=0
+  [[ -s "$trufflehog_jsonl" ]] && th_cnt="$(wc -l < "$trufflehog_jsonl" | tr -d '[:space:]')"
+  if kartoos_tool_was_interrupted "$th_rc"; then
+    kartoos_ui_tool_skip "trufflehog" "Ctrl+C; ${th_cnt} findings kept"
+  elif [[ "$th_rc" -eq 0 ]]; then
+    kartoos_ui_tool_done "trufflehog" "${th_cnt} findings"
+  elif kartoos_tool_was_timed_out "$th_rc"; then
     tool_failures=$((tool_failures + 1))
+    kartoos_log "trufflehog" "timed out; kept ${th_cnt} findings; see ${trufflehog_errors}"
+    kartoos_ui_tool_timeout "trufflehog" "partial: ${th_cnt} findings"
+  else
+    tool_failures=$((tool_failures + 1))
+    kartoos_log "trufflehog" "exit code ${th_rc}; kept ${th_cnt} findings; see ${trufflehog_errors}"
     kartoos_ui_tool_fail "trufflehog"
   fi
 

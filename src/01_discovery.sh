@@ -33,7 +33,7 @@ KARTOOS_ACTIVE_PARALLEL_PIDS=()
 passive_tool_timeout=1200
 amass_timeout_mins=30
 amass_dns_queries=50
-crt_timeout=600
+crt_timeout=120
 alterx_max_subs=0
 alterx_max_perms=150000
 alterx_timeout=1200
@@ -109,7 +109,6 @@ if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   passive_tool_timeout=2700
   amass_timeout_mins=75
   amass_dns_queries=10
-  crt_timeout=900
   alterx_timeout=2700
   alterx_max_subs=25
   alterx_max_perms=5000
@@ -295,17 +294,23 @@ _run_passive_subdomains() {
   fi
 
   local crt_json="${stage_tmp}/crtsh.json"
+  local crt_http_status="${stage_tmp}/crtsh_http_status.txt"
   local crt_out="${sub_logs}/crtsh.txt"
   local crt_diag="${stage_tmp}/crtsh_error.log"
   local crt_rc=0
+  local crt_http_code="unknown"
   local crt_json_ok=0
   local crt_try_fallback=0
   kartoos_ui_tool_start "crt.sh"
   : > "$crt_json"
-  _kartoos_run_controlled curl -fsSL --connect-timeout 20 --max-time "$crt_timeout" --retry 4 --retry-delay 3 --retry-max-time 90 \
+  _kartoos_run_controlled curl -fsSL --connect-timeout 15 --max-time "$crt_timeout" --retry 1 --retry-delay 2 --retry-max-time 15 \
     --retry-connrefused --get --data-urlencode "q=%.${target}" --data-urlencode "output=json" --data-urlencode "deduplicate=Y" \
     -H "Accept: application/json" -A "Kartoos-Recon-Automation/1.0" \
-    "https://crt.sh/" -o "$crt_json" 2>"$crt_diag" || crt_rc=$?
+    "https://crt.sh/" -o "$crt_json" -w '%{http_code}\n' >"$crt_http_status" 2>"$crt_diag" || crt_rc=$?
+  if [[ -s "$crt_http_status" ]]; then
+    crt_http_code="$(tail -n 1 "$crt_http_status" 2>/dev/null || true)"
+    [[ -n "$crt_http_code" ]] || crt_http_code="unknown"
+  fi
   if jq -e 'type == "array"' "$crt_json" >/dev/null 2>>"$crt_diag"; then
     crt_json_ok=1
   fi
@@ -325,7 +330,7 @@ _run_passive_subdomains() {
       crt_try_fallback=1
     fi
   else
-    kartoos_log "crt.sh" "primary request failed (curl exit ${crt_rc}); trying Cert Spotter fallback"
+    kartoos_log "crt.sh" "primary request failed (HTTP ${crt_http_code}, curl exit ${crt_rc}); trying Cert Spotter fallback"
     crt_try_fallback=1
   fi
 

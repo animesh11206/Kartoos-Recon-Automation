@@ -155,6 +155,11 @@ kartoos_tool_was_interrupted() {
   [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 || "$rc" -eq 130 ]]
 }
 
+kartoos_tool_was_timed_out() {
+  local rc="${1:-0}"
+  [[ "$rc" -eq 124 || "$rc" -eq 137 ]]
+}
+
 _kartoos_append_log() {
   if [[ -n "${KARTOOS_LOG_FILE:-}" && -w "${KARTOOS_LOG_FILE}" ]]; then
     local clock_now
