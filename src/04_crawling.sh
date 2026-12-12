@@ -167,7 +167,7 @@ _cleanup_04_crawling() {
     [[ -n "${KARTOOS_CTRL_DIR:-}" ]] && rm -f "${KARTOOS_CTRL_DIR}/skip-current" 2>/dev/null || true
     KARTOOS_ACTIVE_PARALLEL_PIDS=()
   fi
-  _kartoos_prune_empty_logs "$urls_logs" "$content_logs" "$js_logs"
+  _kartoos_prune_empty_files "$urls_dir" "$content_dir" "$js_root"
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -606,6 +606,7 @@ _run_katana() {
   elif [[ "$kat_rc" -eq 0 ]]; then
     kartoos_ui_tool_done "katana" "${crawl_count} urls"
   elif kartoos_tool_was_timed_out "$kat_rc"; then
+    tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_timeout "katana" "partial: ${crawl_count} urls"
   else
     tool_failures=$((tool_failures + 1))
@@ -630,6 +631,7 @@ _run_historical_urls() {
   elif [[ "$gau_rc" -eq 0 ]]; then
     kartoos_ui_tool_done "gau" "${g_count} urls"
   elif kartoos_tool_was_timed_out "$gau_rc"; then
+    tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_timeout "gau" "partial: ${g_count} urls"
   else
     tool_failures=$((tool_failures + 1))
@@ -664,6 +666,7 @@ _run_uro_dedup() {
   elif kartoos_tool_was_timed_out "$uro_rc"; then
     [[ -s "$all_urls_file" ]] || cp -f "$all_urls_raw" "$all_urls_file"
     [[ -s "$all_urls_file" ]] && uro_count="$(wc -l < "$all_urls_file" | tr -d '[:space:]')"
+    tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_timeout "uro" "partial: ${uro_count} urls"
   elif [[ "$uro_rc" -eq 0 ]]; then
     if [[ -s "$all_urls_file" ]]; then
@@ -717,6 +720,8 @@ for src_p in (katana_p, hist_p):
             for line in fh:
                 u = line.strip()
                 if not u:
+                    continue
+                if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in u):
                     continue
                 try:
                     p = urllib.parse.urlsplit(u)
@@ -796,7 +801,7 @@ PY
     mkdir -p "$b_dir"
     rm -f -- "$tmp_raw" "$tmp_part" "$b_file" "$error_file" "$result_file" "$result_tmp"
 
-    KARTOOS_ACTIVE_TOOL="js-fetch" _kartoos_run_controlled timeout --foreground -k 2 15 \
+    KARTOOS_ACTIVE_TOOL="js-fetch" _kartoos_run_controlled timeout -k 2 15 \
       python3 "$js_fetch_helper" "$js_url" "$scope_domains" "$target" "$tmp_raw" 2>"$error_file" || fetch_rc=$?
     if kartoos_tool_was_interrupted "$fetch_rc"; then
       status="interrupted"
@@ -804,7 +809,7 @@ PY
       case "$fetch_rc" in
         0)
           if [[ -s "$tmp_raw" ]]; then
-            KARTOOS_ACTIVE_TOOL="js-fetch" _kartoos_run_controlled timeout --foreground -k 2 "$jsluice_file_timeout" \
+            KARTOOS_ACTIVE_TOOL="js-fetch" _kartoos_run_controlled timeout -k 2 "$jsluice_file_timeout" \
               jsluice format "$tmp_raw" > "$b_file" 2>>"$error_file" || fmt_rc=$?
             if kartoos_tool_was_interrupted "$fmt_rc"; then
               status="interrupted"
@@ -979,7 +984,7 @@ PY
     kartoos_ui_tool_skip "js-fetch" "Ctrl+C; ${js_dl_count} downloaded, ${js_capped_count} not attempted"
   elif (( attempted > 0 && js_dl_count == 0 && dl_failed > 0 )); then
     tool_failures=$((tool_failures + 1))
-    kartoos_ui_tool_fail "js-fetch"
+    kartoos_ui_tool_fail "js-fetch" "${dl_failed} fetches failed; 0 downloaded"
     printf '  JS fetch details: %s\n' "$js_fetch_summary_file"
     kartoos_ui_tool_skip "jsluice"
     kartoos_ui_tool_skip "xnlinkfinder"
@@ -989,10 +994,14 @@ PY
   elif (( attempted > 0 && js_dl_count == 0 )); then
     kartoos_ui_tool_skip "js-fetch" "no JavaScript downloaded; ${js_html_skipped} HTML, ${js_redirect_blocked} redirects blocked, ${js_oversized} oversized"
   else
-    (( dl_failed > 0 )) && tool_failures=$((tool_failures + 1))
     local js_fetch_detail="${js_dl_count} downloaded, ${dl_failed} failed, ${js_html_skipped} HTML skipped, ${js_redirect_blocked} redirects blocked, ${js_capped_count} not attempted"
     (( dl_failed > 0 )) && js_fetch_detail+="; see ${js_fetch_errors_file}"
-    kartoos_ui_tool_done "js-fetch" "$js_fetch_detail; ${js_fetch_timeouts} timeouts"
+    if (( dl_failed > 0 )); then
+      tool_failures=$((tool_failures + 1))
+      kartoos_ui_tool_fail "js-fetch" "$js_fetch_detail; ${js_fetch_timeouts} timeouts"
+    else
+      kartoos_ui_tool_done "js-fetch" "$js_fetch_detail; ${js_fetch_timeouts} timeouts"
+    fi
   fi
 
   if (( js_dl_count == 0 )); then
@@ -1020,7 +1029,7 @@ PY
     local single_u="${stage_tmp}/jsl_u.jsonl"
     local single_s="${stage_tmp}/jsl_s.jsonl"
     local jsl_u_rc=0
-    KARTOOS_ACTIVE_TOOL="jsluice" _kartoos_run_controlled timeout --foreground -k 2 "$jsluice_file_timeout" \
+    KARTOOS_ACTIVE_TOOL="jsluice" _kartoos_run_controlled timeout -k 2 "$jsluice_file_timeout" \
       jsluice urls -R "$resolve_base" "$js_file_path" > "$single_u" 2>>"$jsluice_errors" || jsl_u_rc=$?
     if [[ "$jsl_u_rc" -ne 0 ]] && ! kartoos_tool_was_interrupted "$jsl_u_rc"; then
       jsluice_failed=1
@@ -1102,7 +1111,7 @@ PY
     fi
 
     local jsl_s_rc=0
-    KARTOOS_ACTIVE_TOOL="jsluice" _kartoos_run_controlled timeout --foreground -k 2 "$jsluice_file_timeout" \
+    KARTOOS_ACTIVE_TOOL="jsluice" _kartoos_run_controlled timeout -k 2 "$jsluice_file_timeout" \
       jsluice secrets "$js_file_path" > "$single_s" 2>>"$jsluice_errors" || jsl_s_rc=$?
     if [[ "$jsl_s_rc" -ne 0 ]] && ! kartoos_tool_was_interrupted "$jsl_s_rc"; then
       jsluice_failed=1
@@ -1159,7 +1168,7 @@ PY
   local -a xnl_args=(-i "$js_scan_dir" -sf "$scope_domains" -orig -nb -ow -o "$xnl_links" -op "$xnl_params" -owl "$xnl_words" -os "$xnl_secrets")
   local xnl_rc=0
   kartoos_ui_tool_start "xnlinkfinder"
-  _kartoos_run_controlled timeout --foreground -k 3 "$xnl_timeout" xnlinkfinder "${xnl_args[@]}" </dev/null >/dev/null 2>"$xnl_errors" || xnl_rc=$?
+  _kartoos_run_controlled timeout -k 3 "$xnl_timeout" xnlinkfinder "${xnl_args[@]}" </dev/null >/dev/null 2>"$xnl_errors" || xnl_rc=$?
   if [[ -s "$xnl_links" ]]; then
     python3 - "$xnl_links" "$js_manifest" "$scope_domains" "$target" "$js_endpoints_file" "$js_endpoints_map" <<'PY'
 import os, re, sys, urllib.parse
@@ -1367,7 +1376,8 @@ _run_ffuf_vhosts() {
   fi
 
   kartoos_ui_tool_start "ffuf-vhosts"
-  local scanned=0 succeeded=0 ffuf_interrupted=0
+  local scanned=0 succeeded=0 ffuf_interrupted=0 ffuf_timed_out=0 ffuf_failed=0
+  local ffuf_hard_timeout=$((ffuf_vhost_maxtime + 30))
   while IFS= read -r origin_url; do
     [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && { ffuf_interrupted=1; break; }
     [[ -z "$origin_url" ]] && continue
@@ -1375,7 +1385,7 @@ _run_ffuf_vhosts() {
     scanned=$((scanned + 1))
     local out_part="${stage_tmp}/ffuf_vhost_${scanned}.json"
     local ff_rc=0
-    _kartoos_run_controlled ffuf -u "${origin_url%/}/" -H "Host: FUZZ.${target}" -w "$vhost_wl" -ac -sf -se -s -noninteractive -json \
+    _kartoos_run_controlled timeout -k 3 "$ffuf_hard_timeout" ffuf -u "${origin_url%/}/" -H "Host: FUZZ.${target}" -w "$vhost_wl" -ac -sf -se -s -noninteractive -json \
       -t "$ffuf_threads" -rate "$ffuf_rate" -timeout 10 -maxtime-job "$ffuf_vhost_maxtime" -o "$out_part" </dev/null >/dev/null 2>&1 || ff_rc=$?
     if kartoos_tool_was_interrupted "$ff_rc"; then
       ffuf_interrupted=1
@@ -1383,11 +1393,17 @@ _run_ffuf_vhosts() {
         (jq -c --arg origin "$origin_url" '.results[]? // empty | . + {origin_url: $origin}' "$out_part" 2>/dev/null || true) >> "$ffuf_vhosts_jsonl"
       fi
       break
-    elif [[ "$ff_rc" -eq 0 ]]; then
-      succeeded=$((succeeded + 1))
+    elif [[ "$ff_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$ff_rc"; then
+      if [[ "$ff_rc" -eq 0 ]]; then
+        succeeded=$((succeeded + 1))
+      else
+        ffuf_timed_out=1
+      fi
       if [[ -s "$out_part" ]]; then
         (jq -c --arg origin "$origin_url" '.results[]? // empty | . + {origin_url: $origin}' "$out_part" 2>/dev/null || true) >> "$ffuf_vhosts_jsonl"
       fi
+    else
+      ffuf_failed=1
     fi
   done < "$vhost_origins"
 
@@ -1399,9 +1415,12 @@ _run_ffuf_vhosts() {
 
   if [[ "$ffuf_interrupted" -eq 1 ]]; then
     kartoos_ui_tool_skip "ffuf-vhosts" "Ctrl+C"
-  elif (( scanned > 0 && succeeded == 0 )); then
+  elif [[ "$ffuf_timed_out" -eq 1 ]]; then
     tool_failures=$((tool_failures + 1))
-    kartoos_ui_tool_fail "ffuf-vhosts"
+    kartoos_ui_tool_timeout "ffuf-vhosts" "partial: ${vhost_hit_count} found"
+  elif [[ "$ffuf_failed" -eq 1 ]] || (( scanned > 0 && succeeded == 0 )); then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "ffuf-vhosts" "partial: ${vhost_hit_count} found"
   else
     kartoos_ui_tool_done "ffuf-vhosts" "${vhost_hit_count} found"
   fi
@@ -1501,7 +1520,7 @@ PY
   fi
 
   kartoos_ui_tool_start "x8"
-  local idx=0 succeeded=0 hard_failed=0 x8_interrupted=0
+  local idx=0 succeeded=0 hard_failed=0 x8_interrupted=0 x8_timed_out=0
   local -a part_jsons=()
   while IFS= read -r target_url; do
     [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && { x8_interrupted=1; break; }
@@ -1509,7 +1528,7 @@ PY
     idx=$((idx + 1))
     local part_out="${stage_tmp}/x8_${idx}.json"
     local x8_rc=0
-    _kartoos_run_controlled timeout --foreground -k 3 "$x8_per_url_timeout" x8 -u "$target_url" -w "$params_wl" \
+    _kartoos_run_controlled timeout -k 3 "$x8_per_url_timeout" x8 -u "$target_url" -w "$params_wl" \
       -c "$x8_conc" --timeout 10 --disable-colors --disable-progress-bar --remove-banner --remove-empty \
       -O json -o "$part_out" </dev/null >/dev/null 2>&1 || x8_rc=$?
     if kartoos_tool_was_interrupted "$x8_rc"; then
@@ -1518,7 +1537,8 @@ PY
         part_jsons+=("$part_out")
       fi
       break
-    elif [[ "$x8_rc" -eq 0 ]] || [[ "$x8_rc" -eq 124 ]]; then
+    elif [[ "$x8_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$x8_rc"; then
+      kartoos_tool_was_timed_out "$x8_rc" && x8_timed_out=1
       if [[ -s "$part_out" ]] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$part_out" >/dev/null 2>&1; then
         succeeded=$((succeeded + 1))
         part_jsons+=("$part_out")
@@ -1587,6 +1607,9 @@ PY
 
   if [[ "$x8_interrupted" -eq 1 ]]; then
     kartoos_ui_tool_skip "x8" "Ctrl+C"
+  elif [[ "$x8_timed_out" -eq 1 ]]; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_timeout "x8" "partial: ${x8_param_count} endpoints"
   elif (( idx > 0 && succeeded == 0 && hard_failed == 1 )); then
     tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_fail "x8"
@@ -1615,7 +1638,7 @@ _run_kiterunner_api() {
   local kr_raw="${stage_tmp}/kr_raw.jsonl"
   local kr_rc=0
   kartoos_ui_tool_start "kr"
-  _kartoos_run_controlled timeout --foreground -k 3 "$kr_timeout" kr scan "$kr_targets" -w "$kr_kite" --kitebuilder-full-scan \
+  _kartoos_run_controlled timeout -k 3 "$kr_timeout" kr scan "$kr_targets" -w "$kr_kite" --kitebuilder-full-scan \
     -x "$kr_conn" -j "$kr_hosts" -t 3s --quarantine-threshold 10 -q -v error -o json --progress=false --fail-status-codes 404 \
     </dev/null > "$kr_raw" 2>/dev/null || kr_rc=$?
 
@@ -1631,7 +1654,10 @@ _run_kiterunner_api() {
 
   if kartoos_tool_was_interrupted "$kr_rc"; then
     kartoos_ui_tool_skip "kr" "Ctrl+C"
-  elif [[ "$kr_rc" -ne 0 && "$kr_rc" -ne 124 && "$kr_route_count" -eq 0 ]]; then
+  elif kartoos_tool_was_timed_out "$kr_rc"; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_timeout "kr" "partial: ${kr_route_count} routes"
+  elif [[ "$kr_rc" -ne 0 ]] && ! kartoos_tool_was_timed_out "$kr_rc" && [[ "$kr_route_count" -eq 0 ]]; then
     tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_fail "kr"
   else
@@ -1769,7 +1795,7 @@ PY
   fi
 
   kartoos_ui_tool_start "graphql-cop"
-  local idx=0 succeeded=0 gql_interrupted=0
+  local idx=0 succeeded=0 gql_interrupted=0 gql_timed_out=0
   local -a gql_parts=()
   while IFS= read -r gql_url; do
     [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && { gql_interrupted=1; break; }
@@ -1778,14 +1804,20 @@ PY
     idx=$((idx + 1))
     local part_out="${stage_tmp}/gql_${idx}.json"
     local gql_rc=0
-    _kartoos_run_controlled timeout --foreground -k 3 45 graphql-cop -t "$gql_url" -o json </dev/null > "$part_out" 2>/dev/null || gql_rc=$?
+    _kartoos_run_controlled timeout -k 3 45 graphql-cop -t "$gql_url" -o json </dev/null > "$part_out" 2>/dev/null || gql_rc=$?
     if kartoos_tool_was_interrupted "$gql_rc"; then
       gql_interrupted=1
       if [[ -s "$part_out" ]] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d, list)' "$part_out" >/dev/null 2>&1; then
         gql_parts+=("$part_out")
       fi
       break
-    elif [[ "$gql_rc" -eq 0 || "$gql_rc" -eq 1 || "$gql_rc" -eq 124 ]] && [[ -s "$part_out" ]]; then
+    elif kartoos_tool_was_timed_out "$gql_rc"; then
+      gql_timed_out=1
+      if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d, list)' "$part_out" >/dev/null 2>&1; then
+        succeeded=$((succeeded + 1))
+        gql_parts+=("$part_out")
+      fi
+    elif [[ "$gql_rc" -eq 0 || "$gql_rc" -eq 1 ]]; then
       if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d, list)' "$part_out" >/dev/null 2>&1; then
         succeeded=$((succeeded + 1))
         gql_parts+=("$part_out")
@@ -1831,6 +1863,9 @@ PY
 
   if [[ "$gql_interrupted" -eq 1 ]]; then
     kartoos_ui_tool_skip "graphql-cop" "Ctrl+C"
+  elif [[ "$gql_timed_out" -eq 1 ]]; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_timeout "graphql-cop" "partial: ${gql_issue_count} issues"
   elif (( idx > 0 && succeeded == 0 )); then
     tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_fail "graphql-cop"
@@ -2051,6 +2086,4 @@ final_api_count=0
 
 _kartoos_append_log "[04_crawling] Summary: urls=${final_url_count}, js=${js_dl_count} (ep=${js_ep_count}, secrets=${secrets_count}), vhosts=${vhost_hit_count}, x8=${x8_param_count}, api=${final_api_count}, gql=${gql_issue_count} (${tool_failures} error(s))"
 
-if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
-  kartoos_ui_module_done "04_crawling" "${final_url_count} urls, ${js_ep_count} js-ep, ${final_api_count} api"
-fi
+kartoos_finish_stage "04_crawling" "${final_url_count} urls, ${js_ep_count} js-ep, ${final_api_count} api" "$tool_failures" || exit $?

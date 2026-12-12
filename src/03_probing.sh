@@ -37,7 +37,7 @@ service_count=0
 stage_tmp="$(mktemp -d)"
 _cleanup_03_probing() {
   _kartoos_restore_pause_tty
-  _kartoos_prune_empty_logs "$scans_logs"
+  _kartoos_prune_empty_files "$scans_dir" "$infra_dir"
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -64,9 +64,30 @@ _seed_ips_if_missing() {
   fi
 
   local dx_rc=0
+  kartoos_ui_tool_start "dnsx-seed"
   KARTOOS_TOOL_TIMEOUT=180 kartoos_run_tool dnsx -l "$seed_hosts" -a -aaaa -cname -cdn -resp -j \
     -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t 5 -rl 10 -o "$dnsx_jsonl" >/dev/null 2>&1 || dx_rc=$?
-  if [[ "$dx_rc" -eq 0 || "$dx_rc" -eq 124 ]] && [[ -s "$dnsx_jsonl" ]]; then
+  if kartoos_tool_was_interrupted "$dx_rc"; then
+    kartoos_ui_tool_skip "dnsx-seed" "Ctrl+C"
+    return 0
+  elif [[ "$dx_rc" -ne 0 ]] && ! kartoos_tool_was_timed_out "$dx_rc"; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "dnsx-seed"
+    return 0
+  fi
+  if [[ "$dx_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$dx_rc"; then
+    if [[ ! -s "$dnsx_jsonl" ]]; then
+      if kartoos_tool_was_timed_out "$dx_rc"; then
+        tool_failures=$((tool_failures + 1))
+        kartoos_ui_tool_timeout "dnsx-seed" "no output"
+      else
+        kartoos_ui_tool_done "dnsx-seed" "0 mappings"
+      fi
+      return 0
+    fi
+    if kartoos_tool_was_timed_out "$dx_rc"; then
+      tool_failures=$((tool_failures + 1))
+    fi
       {
         (jq -r '.a[]? // empty' "$dnsx_jsonl" 2>/dev/null || true) | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || true
         (jq -r '.aaaa[]? // empty' "$dnsx_jsonl" 2>/dev/null || true) | grep -E '^[0-9A-Fa-f:]+$' || true
@@ -80,6 +101,13 @@ _seed_ips_if_missing() {
         (if ($cnames | length) > 0 then " [cname: \($cnames | join(", "))]" else "" end) +
         (if .cdn == true and (.["cdn-name"] // "") != "" then " [cdn: \(.["cdn-name"])]" else "" end)
       ' "$dnsx_jsonl" 2>/dev/null | sort -u > "$sub_ip_map" || true
+    if kartoos_tool_was_timed_out "$dx_rc"; then
+      local seed_ip_count=0
+      [[ -s "$ips_file" ]] && seed_ip_count="$(wc -l < "$ips_file" | tr -d '[:space:]')"
+      kartoos_ui_tool_timeout "dnsx-seed" "partial: ${seed_ip_count} ips"
+    else
+      kartoos_ui_tool_done "dnsx-seed" "seed mappings ready"
+    fi
   fi
 }
 
@@ -135,24 +163,32 @@ _run_port_and_service_scan() {
 
   local naabu_timeout=360
   local naabu_rate=25
+  local nmap_timeout=270
+  local nmap_total_timeout=7200
   local -a naabu_mode_args=(-tp 1000)
   local -a nmap_mode_args=(-sV --version-intensity 5 --host-timeout 4m)
   case "$KARTOOS_MODE" in
     quick)
       naabu_timeout=180
       naabu_rate=15
+      nmap_timeout=150
+      nmap_total_timeout=1800
       naabu_mode_args=(-tp 100)
       nmap_mode_args=(-sV --version-intensity 2 --host-timeout 2m)
       ;;
     standard)
       naabu_timeout=360
       naabu_rate=30
+      nmap_timeout=270
+      nmap_total_timeout=7200
       naabu_mode_args=(-tp 1000)
       nmap_mode_args=(-sV --version-intensity 5 --host-timeout 4m)
       ;;
     deep)
       naabu_timeout=720
       naabu_rate=60
+      nmap_timeout=510
+      nmap_total_timeout=14400
       naabu_mode_args=(-tp full)
       nmap_mode_args=(-sV -sC --version-intensity 7 --host-timeout 8m)
       ;;
@@ -171,12 +207,17 @@ _run_port_and_service_scan() {
     naabu_ok=0
     : > "$naabu_ports"
     kartoos_ui_tool_skip "naabu" "Ctrl+C"
-  elif [[ "$nb_rc" -eq 0 ]] || [[ "$nb_rc" -eq 124 && -s "$naabu_ports" ]]; then
+  elif [[ "$nb_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$nb_rc"; then
     if [[ -s "$naabu_ports" ]]; then
       sort -u -o "$naabu_ports" "$naabu_ports"
       open_port_count="$(wc -l < "$naabu_ports" | tr -d '[:space:]')"
     fi
-    kartoos_ui_tool_done "naabu" "${open_port_count} open"
+    if kartoos_tool_was_timed_out "$nb_rc"; then
+      tool_failures=$((tool_failures + 1))
+      kartoos_ui_tool_timeout "naabu" "partial: ${open_port_count} open"
+    else
+      kartoos_ui_tool_done "naabu" "${open_port_count} open"
+    fi
   else
     naabu_ok=0
     : > "$naabu_ports"
@@ -190,12 +231,14 @@ _run_port_and_service_scan() {
   fi
 
   local nmap_failed=0
+  local nmap_timed_out=0
   local nmap_rc=0
   local -a gnmap_files=()
   kartoos_ui_tool_start "nmap"
 
   if [[ "$naabu_ok" -eq 1 && -s "$naabu_ports" ]]; then
     local host_port_groups="${stage_tmp}/host_ports.tsv"
+    local nmap_started_at="$SECONDS"
     awk '
       /:/ {
         line = $0
@@ -222,6 +265,15 @@ _run_port_and_service_scan() {
     while IFS=$'\t' read -r scan_host raw_ports; do
       [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && break
       [[ -z "$scan_host" || -z "$raw_ports" ]] && continue
+      local nmap_remaining=$(( nmap_total_timeout - (SECONDS - nmap_started_at) ))
+      if (( nmap_remaining <= 0 )); then
+        nmap_timed_out=1
+        nmap_failed=1
+        nmap_rc=124
+        break
+      fi
+      local nmap_current_timeout="$nmap_timeout"
+      (( nmap_remaining < nmap_current_timeout )) && nmap_current_timeout="$nmap_remaining"
       idx=$((idx + 1))
       local dedup_ports
       dedup_ports="$(printf '%s\n' "$raw_ports" | tr ',' '\n' | sort -nu | paste -sd, -)"
@@ -231,12 +283,17 @@ _run_port_and_service_scan() {
         ip6_arg=(-6)
       fi
       local per_rc=0
-      _kartoos_run_controlled nmap -Pn -n --open "${ip6_arg[@]}" "${nmap_mode_args[@]}" -p "$dedup_ports" "$scan_host" -oN - -oG "$gnmap_file" >> "$nmap_raw" 2>/dev/null || per_rc=$?
+      _kartoos_run_controlled timeout -k 3 "$nmap_current_timeout" nmap -Pn -n --open "${ip6_arg[@]}" "${nmap_mode_args[@]}" -p "$dedup_ports" "$scan_host" -oN - -oG "$gnmap_file" >> "$nmap_raw" 2>/dev/null || per_rc=$?
       if kartoos_tool_was_interrupted "$per_rc"; then
         nmap_rc=130
         [[ -s "$gnmap_file" ]] && gnmap_files+=("$gnmap_file")
         break
       elif [[ "$per_rc" -eq 0 ]]; then
+        [[ -s "$gnmap_file" ]] && gnmap_files+=("$gnmap_file")
+      elif kartoos_tool_was_timed_out "$per_rc"; then
+        nmap_timed_out=1
+        nmap_failed=1
+        nmap_rc="$per_rc"
         [[ -s "$gnmap_file" ]] && gnmap_files+=("$gnmap_file")
       else
         nmap_failed=1
@@ -244,12 +301,17 @@ _run_port_and_service_scan() {
     done < "$host_port_groups"
   else
     local gnmap_fallback="${stage_tmp}/nmap_fallback.gnmap"
-    _kartoos_run_controlled nmap -Pn -n --open --top-ports 100 "${nmap_mode_args[@]}" -iL "$scan_targets" -oN "$nmap_raw" -oG "$gnmap_fallback" >/dev/null 2>&1 || nmap_rc=$?
+    local fallback_timeout
+    fallback_timeout=$(( nmap_timeout * $(wc -l < "$scan_targets" | tr -d '[:space:]') ))
+    (( fallback_timeout > 0 )) || fallback_timeout="$nmap_timeout"
+    (( fallback_timeout <= nmap_total_timeout )) || fallback_timeout="$nmap_total_timeout"
+    _kartoos_run_controlled timeout -k 3 "$fallback_timeout" nmap -Pn -n --open --top-ports 100 "${nmap_mode_args[@]}" -iL "$scan_targets" -oN "$nmap_raw" -oG "$gnmap_fallback" >/dev/null 2>&1 || nmap_rc=$?
     if [[ -s "$gnmap_fallback" ]]; then
       gnmap_files+=("$gnmap_fallback")
     fi
     if [[ "$nmap_rc" -ne 0 ]] && ! kartoos_tool_was_interrupted "$nmap_rc"; then
       nmap_failed=1
+      kartoos_tool_was_timed_out "$nmap_rc" && nmap_timed_out=1
     fi
   fi
 
@@ -262,7 +324,10 @@ _run_port_and_service_scan() {
 
   if kartoos_tool_was_interrupted "$nmap_rc"; then
     kartoos_ui_tool_skip "nmap" "Ctrl+C"
-  elif [[ "$nmap_failed" -eq 1 && "$service_count" -eq 0 ]]; then
+  elif [[ "$nmap_timed_out" -eq 1 ]]; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_timeout "nmap" "partial: ${service_count} services"
+  elif [[ "$nmap_failed" -eq 1 ]]; then
     tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_fail "nmap"
   else
@@ -358,6 +423,4 @@ _partition_scans_by_host
 
 _kartoos_append_log "[03_probing] Summary: open_ports=${open_port_count}, services=${service_count} (${tool_failures} error(s))"
 
-if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
-  kartoos_ui_module_done "03_probing" "${open_port_count} open, ${service_count} svc"
-fi
+kartoos_finish_stage "03_probing" "${open_port_count} open, ${service_count} svc" "$tool_failures" || exit $?

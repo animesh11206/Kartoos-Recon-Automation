@@ -59,7 +59,7 @@ fi
 stage_tmp="$(mktemp -d)"
 _cleanup_02_infrastructure() {
   _kartoos_restore_pause_tty
-  _kartoos_prune_empty_logs "$infra_logs"
+  _kartoos_prune_empty_files "$infra_dir"
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -87,7 +87,7 @@ _run_ip_mapping() {
     : > "$ips_file"
     : > "$sub_ip_map"
     kartoos_ui_tool_skip "dnsx" "Ctrl+C"
-  elif [[ "$dx_rc" -eq 0 ]] || [[ "$dx_rc" -eq 124 && -s "$dnsx_jsonl" ]]; then
+  elif [[ "$dx_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$dx_rc"; then
     if [[ -s "$dnsx_jsonl" ]]; then
       {
         (jq -r '.a[]? // empty' "$dnsx_jsonl" 2>/dev/null || true) | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || true
@@ -111,7 +111,12 @@ _run_ip_mapping() {
     if [[ -s "$ips_file" ]]; then
       ip_count="$(wc -l < "$ips_file" | tr -d '[:space:]')"
     fi
-    kartoos_ui_tool_done "dnsx" "${mapped_count} mapped, ${ip_count} ips"
+    if kartoos_tool_was_timed_out "$dx_rc"; then
+      tool_failures=$((tool_failures + 1))
+      kartoos_ui_tool_timeout "dnsx" "partial: ${mapped_count} mapped, ${ip_count} ips"
+    else
+      kartoos_ui_tool_done "dnsx" "${mapped_count} mapped, ${ip_count} ips"
+    fi
   else
     : > "$dnsx_jsonl"
     : > "$ips_file"
@@ -131,8 +136,7 @@ _run_asnmap() {
   } | sed '/^[[:space:]]*$/d' | sort -u > "$asn_targets"
 
   if ! kartoos_tool_has_key asnmap; then
-    tool_failures=$((tool_failures + 1))
-    kartoos_ui_tool_fail "asnmap"
+    kartoos_ui_tool_skip "asnmap" "API key not configured"
     return 0
   fi
 
@@ -144,7 +148,7 @@ _run_asnmap() {
     : > "$asn_cidrs"
     : > "$ip_asn_map"
     kartoos_ui_tool_skip "asnmap" "Ctrl+C"
-  elif [[ "$asn_rc" -eq 0 ]] || [[ "$asn_rc" -eq 124 && -s "$asnmap_json" ]]; then
+  elif [[ "$asn_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$asn_rc"; then
     if [[ -s "$asnmap_json" ]]; then
       (jq -r '.as_range[]? // empty' "$asnmap_json" 2>/dev/null || true) | sort -u > "$asn_cidrs"
       (jq -r '
@@ -155,7 +159,12 @@ _run_asnmap() {
     if [[ -s "$asn_cidrs" ]]; then
       range_count="$(wc -l < "$asn_cidrs" | tr -d '[:space:]')"
     fi
-    kartoos_ui_tool_done "asnmap" "${range_count} ranges"
+    if kartoos_tool_was_timed_out "$asn_rc"; then
+      tool_failures=$((tool_failures + 1))
+      kartoos_ui_tool_timeout "asnmap" "partial: ${range_count} ranges"
+    else
+      kartoos_ui_tool_done "asnmap" "${range_count} ranges"
+    fi
   else
     : > "$asnmap_json"
     : > "$asn_cidrs"
@@ -225,14 +234,19 @@ PY
   if kartoos_tool_was_interrupted "$ce_rc"; then
     : > "$cloud_assets"
     kartoos_ui_tool_skip "cloud_enum" "Ctrl+C"
-  elif [[ "$ce_rc" -eq 0 ]] || [[ "$ce_rc" -eq 124 && -s "$cloud_raw" ]]; then
+  elif [[ "$ce_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$ce_rc"; then
     if [[ -s "$cloud_raw" ]]; then
       grep -vE '^[[:space:]]*(#|$)' "$cloud_raw" | sort -u > "$cloud_assets" || true
     fi
     if [[ -s "$cloud_assets" ]]; then
       cloud_count="$(wc -l < "$cloud_assets" | tr -d '[:space:]')"
     fi
-    kartoos_ui_tool_done "cloud_enum" "${cloud_count} assets"
+    if kartoos_tool_was_timed_out "$ce_rc"; then
+      tool_failures=$((tool_failures + 1))
+      kartoos_ui_tool_timeout "cloud_enum" "partial: ${cloud_count} assets"
+    else
+      kartoos_ui_tool_done "cloud_enum" "${cloud_count} assets"
+    fi
   else
     : > "$cloud_assets"
     tool_failures=$((tool_failures + 1))
@@ -248,6 +262,4 @@ _run_cloud_enum
 
 _kartoos_append_log "[02_infrastructure] Summary: mapped=${mapped_count}, ips=${ip_count}, ranges=${range_count}, cloud_assets=${cloud_count} (${tool_failures} error(s))"
 
-if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
-  kartoos_ui_module_done "02_infrastructure" "${ip_count} ips, ${range_count} ranges, ${cloud_count} cloud"
-fi
+kartoos_finish_stage "02_infrastructure" "${ip_count} ips, ${range_count} ranges, ${cloud_count} cloud" "$tool_failures" || exit $?

@@ -132,4 +132,5 @@ elif (( failed_count == 0 )); then
   kartoos_ui_module_done "pipeline"
 else
   kartoos_ui_module_fail "pipeline"
+  exit 1
 fi

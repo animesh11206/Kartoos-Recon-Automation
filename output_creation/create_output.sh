@@ -4,7 +4,7 @@ set -euo pipefail
 print_usage() {
   cat <<'EOF'
 Usage:
-  create_output.sh <output_root> [<target>] [--quick | --deep] [--no-vuln] [--no-portscan] [--no-screenshots] [--timestamp <YYYY-MM-DD_HH-MM-SS>]
+  create_output.sh <output_root> [<target>] [--quick | --deep] [--no-vuln] [--no-portscan] [--no-screenshots] [--timestamp <UTC timestamp>]
   create_output.sh -h | --help
 
 Creates the Kartoos base output directory structure on the host filesystem.
@@ -319,7 +319,10 @@ else
 fi
 
 if [[ -z "$timestamp" ]]; then
-  timestamp="$(date -u '+%Y-%m-%d_%H-%M-%S')"
+  timestamp="$(date -u '+%Y-%m-%d_%H-%M-%S.%N')"
+  if [[ "$timestamp" == *N ]]; then
+    timestamp="${timestamp%.*}.$$"
+  fi
 elif [[ ! "$timestamp" =~ ^[A-Za-z0-9_.-]+$ || "$timestamp" == *..* ]]; then
   printf 'Error: Invalid timestamp "%s".\n' "$timestamp" >&2
   exit 1

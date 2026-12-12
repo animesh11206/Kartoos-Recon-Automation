@@ -101,6 +101,7 @@ def fetch(url, scope_path, target, output_path):
             "Accept": "application/javascript, text/javascript, */*;q=0.1",
         },
     )
+    temp_path = output_path + ".part"
     try:
         with opener.open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
             final_host = parse_host(response.geturl())
@@ -138,7 +139,6 @@ def fetch(url, scope_path, target, output_path):
                 print("HTML response skipped", file=sys.stderr)
                 return 11
 
-            temp_path = output_path + ".part"
             with open(temp_path, "wb") as out:
                 out.write(body)
             os.replace(temp_path, output_path)
@@ -168,6 +168,10 @@ def fetch(url, scope_path, target, output_path):
         print("incomplete or malformed HTTP response: " + type(exc).__name__, file=sys.stderr)
         return 15
     except OSError as exc:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
         print("network or file error: " + type(exc).__name__, file=sys.stderr)
         return 15
 

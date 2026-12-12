@@ -341,6 +341,26 @@ _kartoos_restore_pause_tty() {
   KARTOOS_PAUSE_TTY_STATE=""
 }
 
+_kartoos_stop_controlled_child() {
+  local child_pid="$1"
+  if kill -0 -- "-${child_pid}" 2>/dev/null; then
+    kill -TERM -- "-${child_pid}" 2>/dev/null || true
+  else
+    kill -TERM "${child_pid}" 2>/dev/null || true
+  fi
+
+  # Do not let a tool that ignores TERM freeze pause/skip handling. Commands
+  # launched through GNU timeout own a process group, so this also stops their
+  # descendants. The PID cannot be reused until wait reaps the child.
+  sleep 0.5
+  if kill -0 -- "-${child_pid}" 2>/dev/null; then
+    kill -KILL -- "-${child_pid}" 2>/dev/null || true
+  elif kill -0 "${child_pid}" 2>/dev/null; then
+    kill -KILL "${child_pid}" 2>/dev/null || true
+  fi
+  wait "${child_pid}" 2>/dev/null || true
+}
+
 _kartoos_run_controlled_inner() {
   local tty_state="" child_pid="" key="" rc=0 paused=0
 
@@ -362,14 +382,12 @@ _kartoos_run_controlled_inner() {
       paused=0
       while kill -0 "$child_pid" 2>/dev/null; do
         if [[ -f "${KARTOOS_CTRL_DIR}/abort" || -f "${KARTOOS_CTRL_DIR}/skip-current" || "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]]; then
-          kill -TERM "$child_pid" 2>/dev/null || true
-          wait "$child_pid" 2>/dev/null || true
+          _kartoos_stop_controlled_child "$child_pid"
           return 130
         fi
         if [[ -f "${KARTOOS_CTRL_DIR}/pause" ]]; then
           paused=1
-          kill -TERM "$child_pid" 2>/dev/null || true
-          wait "$child_pid" 2>/dev/null || true
+          _kartoos_stop_controlled_child "$child_pid"
           while [[ -f "${KARTOOS_CTRL_DIR}/pause" ]]; do
             [[ -f "${KARTOOS_CTRL_DIR}/abort" || -f "${KARTOOS_CTRL_DIR}/skip-current" || "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && return 130
             sleep 0.2
@@ -408,9 +426,8 @@ _kartoos_run_controlled_inner() {
       IFS= read -r -s -n 1 -t 0.1 key </dev/tty || true
       if [[ "$key" == $'\x10' ]]; then
         paused=1
-        kill -TERM "$child_pid" 2>/dev/null || true
-        if wait "$child_pid"; then rc=0; else rc=$?; fi
-        printf '\r\033[K%s%s[~] Scan paused. Press Ctrl+P to resume this command.%s\n' \
+        _kartoos_stop_controlled_child "$child_pid"
+        printf '\r\033[K%s%s[~] Scan paused. Press Ctrl+P to rerun this command.%s\n' \
           "$KARTOOS_CLR_BOLD" "$KARTOOS_CLR_YELLOW" "$KARTOOS_CLR_RESET" >/dev/tty
         _kartoos_append_log "[~] Scan paused at command: $*"
         while :; do
@@ -421,17 +438,16 @@ _kartoos_run_controlled_inner() {
           key=""
           IFS= read -r -s -n 1 -t 0.1 key </dev/tty || true
           if [[ "$key" == $'\x10' ]]; then
-            printf '%s%s[~] Resuming the interrupted command...%s\n' \
+            printf '%s%s[~] Rerunning the interrupted command...%s\n' \
               "$KARTOOS_CLR_BOLD" "$KARTOOS_CLR_YELLOW" "$KARTOOS_CLR_RESET" >/dev/tty
-            _kartoos_append_log "[~] Resuming interrupted command: $*"
+            _kartoos_append_log "[~] Rerunning interrupted command: $*"
             break
           fi
         done
         break
       fi
       if [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]]; then
-        kill -TERM "$child_pid" 2>/dev/null || true
-        wait "$child_pid" 2>/dev/null || true
+        _kartoos_stop_controlled_child "$child_pid"
         _kartoos_restore_pause_tty
         return 130
       fi
@@ -508,7 +524,7 @@ kartoos_run_tool() {
 
   local -a prefix=()
   if [[ "${KARTOOS_TOOL_TIMEOUT:-0}" =~ ^[0-9]+$ ]] && (( ${KARTOOS_TOOL_TIMEOUT:-0} > 0 )); then
-    prefix=(timeout --foreground -k 3 "$KARTOOS_TOOL_TIMEOUT")
+    prefix=(timeout -k 3 "$KARTOOS_TOOL_TIMEOUT")
   fi
 
   case "$tool" in

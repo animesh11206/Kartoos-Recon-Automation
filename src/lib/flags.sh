@@ -168,11 +168,11 @@ _kartoos_append_log() {
   fi
 }
 
-_kartoos_prune_empty_logs() {
-  local log_dir
-  for log_dir in "$@"; do
-    [[ -d "$log_dir" ]] || continue
-    find "$log_dir" -type f -empty -delete 2>/dev/null || true
+_kartoos_prune_empty_files() {
+  local output_dir
+  for output_dir in "$@"; do
+    [[ -d "$output_dir" ]] || continue
+    find "$output_dir" -type f -empty -delete 2>/dev/null || true
   done
 }
 
@@ -242,7 +242,8 @@ kartoos_ui_module_done() {
 
 kartoos_ui_module_fail() {
   local module_name="$1"
-  _kartoos_ui_event error "$module_name"
+  local detail="${2:-}"
+  _kartoos_ui_event error "$module_name" "$detail"
   [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && return 0
   if [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
     printf '\n'
@@ -256,9 +257,27 @@ kartoos_ui_module_fail() {
   fi
   local elapsed
   elapsed="$(_kartoos_format_duration "$start_ms")"
-  local text="[x] ${module_name} error (${elapsed})${suffix}"
+  local text="[x] ${module_name} error"
+  [[ -n "$detail" ]] && text+=" (${detail})"
+  text+=" (${elapsed})${suffix}"
   printf '%s%s%s%s\n' "$KARTOOS_CLR_BOLD" "$KARTOOS_CLR_RED" "$text" "$KARTOOS_CLR_RESET"
   _kartoos_append_log "$text"
+}
+
+kartoos_finish_stage() {
+  local stage_name="$1" detail="${2:-}" failures="${3:-0}"
+  if [[ ! "$failures" =~ ^[0-9]+$ ]]; then
+    printf 'Error: invalid failure count for stage %s.\n' "$stage_name" >&2
+    return 2
+  fi
+  if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
+    if (( failures > 0 )); then
+      kartoos_ui_module_fail "$stage_name" "${failures} tool error(s)"
+    else
+      kartoos_ui_module_done "$stage_name" "$detail"
+    fi
+  fi
+  (( failures == 0 ))
 }
 
 kartoos_ui_module_skip() {
@@ -429,7 +448,8 @@ kartoos_ui_tool_timeout() {
 
 kartoos_ui_tool_fail() {
   local tool="$1"
-  _kartoos_ui_event error "$tool"
+  local detail="${2:-}"
+  _kartoos_ui_event error "$tool" "$detail"
   [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && {
     _kartoos_ui_tool_elapsed "$tool"
     return 0
@@ -439,7 +459,13 @@ kartoos_ui_tool_fail() {
   elapsed="$KARTOOS_UI_LAST_ELAPSED"
   local msg="error"
   if [[ -n "$elapsed" ]]; then
-    msg="error (${elapsed})"
+    if [[ -n "$detail" ]]; then
+      msg="error (${detail}) (${elapsed})"
+    else
+      msg="error (${elapsed})"
+    fi
+  elif [[ -n "$detail" ]]; then
+    msg="error (${detail})"
   fi
   local text
   printf -v text '  [x] %-18s %s' "$tool" "$msg"
@@ -616,28 +642,12 @@ EOF
 }
 
 print_kartoos_help() {
-  cat <<'EOF'
-Usage:
-  kartoos <target> [OPTIONS]
-  kartoos -h | --help
-
-Arguments:
-  <target>             Valid target domain name (e.g., example.com)
-
-Options:
-  -o, --output <dir>   Host output directory (defaults to the Kartoos root directory)
-  --quick              Run fast reconnaissance profile (lightweight discovery & probing)
-  --deep               Run deep reconnaissance profile (exhaustive enumeration & fuzzing)
-  --low-bandwidth      Cap network rates and concurrency across scanning stages
-  --no-vuln            Skip vulnerability scanning stage (nuclei, nikto, etc.)
-  --no-portscan        Skip IP/port scanning and service discovery (naabu, nmap, etc.)
-  --no-screenshots     Skip headless web screenshots stage (gowitness)
-  -h, --help           Show this help message and exit
-
-Notes:
-  - Running with no mode flag uses the default "standard" profile.
-  - --quick and --deep are mutually exclusive.
-EOF
+  local help_file="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/help.txt"
+  if [[ -r "$help_file" ]]; then
+    cat "$help_file"
+  else
+    printf 'Usage: kartoos <target> [OPTIONS]\nRun kartoos --help from the repository for complete help.\n'
+  fi
 }
 
 _kartoos_domain_mode() {
@@ -875,9 +885,9 @@ check_target_dns() {
   local resolved=""
 
   if command -v dnsx >/dev/null 2>&1; then
-    resolved="$(printf '%s\n' "$lookup_host" | dnsx -silent -a -aaaa -ns -soa -retry 1 -timeout 3s 2>/dev/null || true)"
+    resolved="$(printf '%s\n' "$lookup_host" | timeout -k 2 15 dnsx -silent -a -aaaa -ns -soa -retry 1 -timeout 3s 2>/dev/null || true)"
   elif command -v getent >/dev/null 2>&1; then
-    resolved="$(getent hosts "$lookup_host" 2>/dev/null || true)"
+    resolved="$(timeout -k 2 10 getent hosts "$lookup_host" 2>/dev/null || true)"
   else
     return 0
   fi
@@ -922,7 +932,10 @@ init_kartoos_output_tree() {
 
   local timestamp="${KARTOOS_RUN_TIMESTAMP:-}"
   if [[ -z "$timestamp" ]]; then
-    timestamp="$(date -u '+%Y-%m-%d_%H-%M-%S')"
+    timestamp="$(date -u '+%Y-%m-%d_%H-%M-%S.%N')"
+    if [[ "$timestamp" == *N ]]; then
+      timestamp="${timestamp%.*}.$$"
+    fi
   elif [[ ! "$timestamp" =~ ^[A-Za-z0-9_.-]+$ || "$timestamp" == *..* ]]; then
     printf 'Error: Invalid KARTOOS_RUN_TIMESTAMP "%s".\n' "$timestamp" >&2
     return 1
@@ -1089,28 +1102,29 @@ init_kartoos_stage() {
   parse_kartoos_flags "$@" || return $?
 
   if [[ "$KARTOOS_HELP" -eq 1 ]]; then
-    printf 'Usage: %s.sh <target> [--quick | --deep] [--no-vuln] [--no-portscan] [--no-screenshots]\n' "$stage_name"
+    printf 'Usage: %s.sh <target> [--quick | --deep] [--low-bandwidth] [--no-vuln] [--no-portscan] [--no-screenshots]\n' "$stage_name"
     printf '       %s.sh -h | --help\n' "$stage_name"
     printf 'Stage: %s\n' "$stage_desc"
+    printf 'Profiles: standard is the default; --quick and --deep are mutually exclusive.\n'
+    exit 0
+  fi
+
+  if [[ "$stage_name" == "06_screenshots" && "$KARTOOS_NO_SCREENSHOTS" -eq 1 ]]; then
+    if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
+      kartoos_ui_module_skip "$stage_name" "--no-screenshots"
+    fi
+    exit 0
+  fi
+
+  if [[ "$stage_name" == "07_vuln" && "$KARTOOS_NO_VULN" -eq 1 ]]; then
+    if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
+      kartoos_ui_module_skip "$stage_name" "--no-vuln"
+    fi
     exit 0
   fi
 
   if [[ -z "${KARTOOS_RUN_DIR:-}" ]]; then
     init_kartoos_output_tree "$KARTOOS_TARGET" "$KARTOOS_NO_VULN" "$KARTOOS_MODE" "$KARTOOS_NO_PORTSCAN" "$KARTOOS_NO_SCREENSHOTS" || return $?
-  fi
-
-  if [[ "$stage_name" == "06_screenshots" && "$KARTOOS_NO_SCREENSHOTS" -eq 1 ]]; then
-    KARTOOS_STAGE_DIR=""
-    export KARTOOS_STAGE_DIR
-    kartoos_log "$stage_name" "Starting (${stage_desc}) | target=${KARTOOS_TARGET} | mode=${KARTOOS_MODE} | no_screenshots=${KARTOOS_NO_SCREENSHOTS} | out=skipped (--no-screenshots)"
-    return 0
-  fi
-
-  if [[ "$stage_name" == "07_vuln" && "$KARTOOS_NO_VULN" -eq 1 ]]; then
-    KARTOOS_STAGE_DIR=""
-    export KARTOOS_STAGE_DIR
-    kartoos_log "$stage_name" "Starting (${stage_desc}) | target=${KARTOOS_TARGET} | mode=${KARTOOS_MODE} | no_vuln=${KARTOOS_NO_VULN} | no_portscan=${KARTOOS_NO_PORTSCAN} | out=skipped (--no-vuln)"
-    return 0
   fi
 
   case "$stage_name" in

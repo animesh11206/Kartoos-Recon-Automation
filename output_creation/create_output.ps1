@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 function Show-CreateOutputUsage {
     @"
 Usage:
-  create_output.ps1 <output_root> [<target>] [--quick | --deep] [--no-vuln] [--no-portscan] [--no-screenshots] [--timestamp <YYYY-MM-DD_HH-MM-SS>]
+  create_output.ps1 <output_root> [<target>] [--quick | --deep] [--no-vuln] [--no-portscan] [--no-screenshots] [--timestamp <UTC timestamp>]
   create_output.ps1 -h | --help
 
 Creates the Kartoos base output directory structure on the host filesystem.
@@ -295,7 +295,12 @@ if ($OutRoot -eq "~") {
     $OutRoot = Join-Path $HOME $Matches[1]
 }
 
-$AbsOutRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutRoot)
+try {
+    $AbsOutRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutRoot)
+} catch {
+    [Console]::Error.WriteLine("Error: Invalid output root `"$OutRoot`": $($_.Exception.Message)")
+    exit 2
+}
 
 if (Test-Path -LiteralPath $AbsOutRoot -PathType Leaf) {
     [Console]::Error.WriteLine("Error: Output root `"$AbsOutRoot`" exists and is not a directory.")
@@ -319,7 +324,7 @@ if (-not (Test-ValidDomain -Domain $Target)) {
 $Target = $Target.ToLowerInvariant()
 
 if ([string]::IsNullOrWhiteSpace($Timestamp)) {
-    $Timestamp = [DateTime]::UtcNow.ToString('yyyy-MM-dd_HH-mm-ss')
+    $Timestamp = [DateTime]::UtcNow.ToString('yyyy-MM-dd_HH-mm-ss.fffffff')
 } elseif (($Timestamp -notmatch '^[A-Za-z0-9_.-]+$') -or $Timestamp.Contains('..')) {
     [Console]::Error.WriteLine("Error: Invalid timestamp `"$Timestamp`".")
     exit 1

@@ -74,10 +74,9 @@ stage_tmp="$(mktemp -d)"
 _cleanup_07_vuln() {
   _kartoos_restore_pause_tty
   if [[ "${interactsh_pid:-0}" -gt 0 ]]; then
-    kill "$interactsh_pid" 2>/dev/null || true
-    wait "$interactsh_pid" 2>/dev/null || true
+    _kartoos_stop_controlled_child "$interactsh_pid"
   fi
-  _kartoos_prune_empty_logs "$vuln_logs"
+  _kartoos_prune_empty_files "$vuln_dir"
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -247,9 +246,30 @@ PY
     else
       printf '%s\n' "$target" > "$seed_hosts"
     fi
-    kartoos_run_tool httpx -l "$seed_hosts" -silent -nc -duc -no-stdin -t 5 -rl 5 -timeout 8 -retries 1 \
-      > "${stage_tmp}/fallback_httpx.txt" 2>/dev/null || true
+    local fallback_httpx_timeout=300
+    case "$KARTOOS_MODE" in
+      quick) fallback_httpx_timeout=180 ;;
+      deep) fallback_httpx_timeout=600 ;;
+    esac
+    [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]] && fallback_httpx_timeout=600
+    local fallback_httpx_rc=0
+    kartoos_ui_tool_start "httpx-fallback"
+    KARTOOS_TOOL_TIMEOUT="$fallback_httpx_timeout" kartoos_run_tool httpx -l "$seed_hosts" -silent -nc -duc -no-stdin -t 5 -rl 5 -timeout 8 -retries 1 \
+      > "${stage_tmp}/fallback_httpx.txt" 2>/dev/null || fallback_httpx_rc=$?
     grep -E '^https?://' "${stage_tmp}/fallback_httpx.txt" 2>/dev/null | sed 's/[[:space:]]*$//; s#/$##' | awk '!seen[$0]++' > "$web_targets" || true
+    local fallback_web_count=0
+    fallback_web_count="$(wc -l < "$web_targets" | tr -d '[:space:]')"
+    if kartoos_tool_was_interrupted "$fallback_httpx_rc"; then
+      kartoos_ui_tool_skip "httpx-fallback" "Ctrl+C"
+    elif kartoos_tool_was_timed_out "$fallback_httpx_rc"; then
+      tool_failures=$((tool_failures + 1))
+      kartoos_ui_tool_timeout "httpx-fallback" "partial: ${fallback_web_count} live"
+    elif [[ "$fallback_httpx_rc" -ne 0 ]]; then
+      tool_failures=$((tool_failures + 1))
+      kartoos_ui_tool_fail "httpx-fallback" "partial: ${fallback_web_count} live"
+    else
+      kartoos_ui_tool_done "httpx-fallback" "${fallback_web_count} live"
+    fi
   fi
 
   # 2. Nuclei target list = web_targets + API/GraphQL bases + Stage 5 verified live URLs (fallback to all_urls.txt)
@@ -335,8 +355,7 @@ _start_interactsh_deep() {
 
   if [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]]; then
     if kill -0 "$interactsh_pid" 2>/dev/null; then
-      kill "$interactsh_pid" 2>/dev/null || true
-      wait "$interactsh_pid" 2>/dev/null || true
+      _kartoos_stop_controlled_child "$interactsh_pid"
     fi
     interactsh_pid=0
     kartoos_ui_tool_skip "interactsh-client" "Ctrl+C"
@@ -345,8 +364,7 @@ _start_interactsh_deep() {
     kartoos_ui_tool_done "interactsh-client" "$oob_domain"
   else
     if kill -0 "$interactsh_pid" 2>/dev/null; then
-      kill "$interactsh_pid" 2>/dev/null || true
-      wait "$interactsh_pid" 2>/dev/null || true
+      _kartoos_stop_controlled_child "$interactsh_pid"
     fi
     interactsh_pid=0
     tool_failures=$((tool_failures + 1))
@@ -390,7 +408,7 @@ _run_nuclei() {
 
   local n_rc=0
   kartoos_ui_tool_start "nuclei"
-  _kartoos_run_controlled timeout --foreground -k 3 "$nuclei_timeout" nuclei "${n_args[@]}" </dev/null >/dev/null 2>&1 || n_rc=$?
+  _kartoos_run_controlled timeout -k 3 "$nuclei_timeout" nuclei "${n_args[@]}" </dev/null >/dev/null 2>&1 || n_rc=$?
 
   if [[ -s "$nuclei_jsonl" ]]; then
     python3 - "$nuclei_jsonl" "$nuclei_findings" <<'PY'
@@ -425,7 +443,10 @@ PY
 
   if kartoos_tool_was_interrupted "$n_rc"; then
     kartoos_ui_tool_skip "nuclei" "Ctrl+C"
-  elif [[ "$n_rc" -ne 0 && "$n_rc" -ne 124 && "$nuclei_count" -eq 0 ]]; then
+  elif kartoos_tool_was_timed_out "$n_rc"; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_timeout "nuclei" "partial: ${nuclei_count} findings"
+  elif [[ "$n_rc" -ne 0 ]] && ! kartoos_tool_was_timed_out "$n_rc" && [[ "$nuclei_count" -eq 0 ]]; then
     tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_fail "nuclei"
   else
@@ -438,8 +459,7 @@ _finish_interactsh_deep() {
     return 0
   fi
   sleep 3
-  kill "$interactsh_pid" 2>/dev/null || true
-  wait "$interactsh_pid" 2>/dev/null || true
+  _kartoos_stop_controlled_child "$interactsh_pid"
   interactsh_pid=0
 
   if [[ -s "$interactsh_jsonl" ]]; then
@@ -478,7 +498,7 @@ _run_nikto() {
   fi
 
   kartoos_ui_tool_start "nikto"
-  local idx=0 succeeded=0 nik_interrupted=0
+  local idx=0 succeeded=0 nik_interrupted=0 nik_timed_out=0 nik_failed=0
   local -a part_pairs=()
   while IFS= read -r web_url; do
     [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && { nik_interrupted=1; break; }
@@ -487,7 +507,7 @@ _run_nikto() {
     idx=$((idx + 1))
     local part_out="${stage_tmp}/nikto_${idx}.json"
     local nik_rc=0
-    _kartoos_run_controlled timeout --foreground -k 3 "$nikto_cmd_timeout" nikto -h "$web_url" -Tuning 1234578 -nointeractive -ask no -nocheck \
+    _kartoos_run_controlled timeout -k 3 "$nikto_cmd_timeout" nikto -h "$web_url" -Tuning 1234578 -nointeractive -ask no -nocheck \
       -timeout "$nikto_req_timeout" -maxtime "$nikto_maxtime" -Format json -output "$part_out" </dev/null >/dev/null 2>&1 || nik_rc=$?
     if kartoos_tool_was_interrupted "$nik_rc"; then
       nik_interrupted=1
@@ -495,7 +515,13 @@ _run_nikto() {
         part_pairs+=("${part_out}|${web_url}")
       fi
       break
-    elif [[ -s "$part_out" ]] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$part_out" >/dev/null 2>&1; then
+    fi
+    if kartoos_tool_was_timed_out "$nik_rc"; then
+      nik_timed_out=1
+    elif [[ "$nik_rc" -ne 0 ]]; then
+      nik_failed=1
+    fi
+    if [[ -s "$part_out" ]] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$part_out" >/dev/null 2>&1; then
       succeeded=$((succeeded + 1))
       part_pairs+=("${part_out}|${web_url}")
     elif [[ "$nik_rc" -eq 0 ]]; then
@@ -553,6 +579,12 @@ PY
 
   if [[ "$nik_interrupted" -eq 1 ]]; then
     kartoos_ui_tool_skip "nikto" "Ctrl+C"
+  elif [[ "$nik_timed_out" -eq 1 ]]; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_timeout "nikto" "partial: ${nikto_count} findings"
+  elif [[ "$nik_failed" -eq 1 ]]; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "nikto" "partial: ${nikto_count} findings"
   elif (( idx > 0 && succeeded == 0 )); then
     tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_fail "nikto"
@@ -569,7 +601,7 @@ _run_subzy() {
 
   local subzy_rc=0
   kartoos_ui_tool_start "subzy"
-  _kartoos_run_controlled timeout --foreground -k 3 "$subzy_timeout" subzy run --targets "$subzy_targets" --hide_fails --concurrency "$subzy_conc" --timeout 10 --output "$subzy_json" </dev/null >/dev/null 2>&1 || subzy_rc=$?
+  _kartoos_run_controlled timeout -k 3 "$subzy_timeout" subzy run --targets "$subzy_targets" --hide_fails --concurrency "$subzy_conc" --timeout 10 --output "$subzy_json" </dev/null >/dev/null 2>&1 || subzy_rc=$?
 
   if [[ -s "$subzy_json" ]]; then
     python3 - "$subzy_json" "$subzy_findings" <<'PY'
@@ -603,7 +635,10 @@ PY
 
   if kartoos_tool_was_interrupted "$subzy_rc"; then
     kartoos_ui_tool_skip "subzy" "Ctrl+C"
-  elif [[ "$subzy_rc" -ne 0 && "$subzy_rc" -ne 124 && ! -s "$subzy_json" ]]; then
+  elif kartoos_tool_was_timed_out "$subzy_rc"; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_timeout "subzy" "partial: ${subzy_count} takeovers"
+  elif [[ "$subzy_rc" -ne 0 ]] && ! kartoos_tool_was_timed_out "$subzy_rc" && [[ ! -s "$subzy_json" ]]; then
     tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_fail "subzy"
   else
@@ -711,6 +746,4 @@ _consolidate_and_partition_vulns
 
 _kartoos_append_log "[07_vuln] Summary: total=${total_vuln_count}, nuclei=${nuclei_count}, nikto=${nikto_count}, subzy=${subzy_count}, oob=${oob_count} (${tool_failures} error(s))"
 
-if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
-  kartoos_ui_module_done "07_vuln" "${total_vuln_count} findings"
-fi
+kartoos_finish_stage "07_vuln" "${total_vuln_count} findings" "$tool_failures" || exit $?

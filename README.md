@@ -50,10 +50,10 @@ The scan profile controls how much work each stage performs. `--quick` reduces s
   6. **`06_screenshots` — Headless Visual Capture**: Captures PNG screenshots and page titles across live HTTP URLs, non-80/443 HTTP services, DNS-resolvable VHosts, GraphQL endpoints, and verified Stage 5 URLs using `gowitness` v3 and headless Chromium, organized under `screenshots/hosts/<host>/`. Skippable via `--no-screenshots`.
   7. **`07_vuln` — Vulnerability & Takeover Scanning**: Runs `nuclei`, `nikto` (`standard`/`deep`), `subzy` subdomain takeover checks (`standard`/`deep`), and `interactsh-client` OAST out-of-band listeners (`deep`) against verified live targets, sorting findings by severity (`CRITICAL` → `INFO`) both globally and per host. Skippable via `--no-vuln`.
 - **Clean Consolidated & Per-Host Output Layout**: Every stage produces consolidated top-level file(s), per-host subdirectories (`hosts/<host>/`), and raw tool artifacts (`logs/`).
-- **Unified Terminal UI & Clean Logs**: Sequential tools update one live terminal line from running to done/error on TTY; parallel tools reserve a line per tool and update those rows after completion. ANSI-free status lines are recorded in `run.log`. Empty raw tool logs are removed at stage exit, and diagnostic logs are kept only when they contain details. Respects `NO_COLOR`.
+- **Unified Terminal UI & Clean Logs**: Sequential tools update one live terminal line from running to done/error on TTY; parallel tools reserve a line per tool and update those rows after completion. ANSI-free status lines are recorded in `run.log`. Empty result and log files are removed at stage exit, and diagnostics are kept only when they contain details. Respects `NO_COLOR`.
 - **Pause and Resume**: Press `Ctrl+P` during a running tool to stop that command and pause the scan. Press `Ctrl+P` again to rerun the interrupted command and continue; the terminal's Docker detach shortcut is changed to `Ctrl+]` in the supplied launchers so it does not conflict.
 - **Centralized API Key Management (`api.env`)**: Renders scoped provider configs at runtime for `subfinder`, `amass`, `gau`, `github-subdomains`, `chaos`, `asnmap`, `trufflehog`, `nuclei`, and `interactsh-client` with `0600` temp permissions and automatic cleanup.
-- **Fault-Tolerant Execution**: Individual tool timeouts, missing API keys, or unreachable endpoints mark `[x] <tool> error` without aborting downstream pipeline stages.
+- **Fault-Tolerant Execution**: A tool timeout or error is recorded with its diagnostics, and later stages continue. Timed-out commands are terminated with their child processes, while available partial results are kept. Missing credentials for optional sources are shown as skipped. The pipeline returns a nonzero exit status when a stage reports tool errors, so automation can distinguish complete runs from degraded ones.
 - **Cross-Platform Host Wrappers & IDN Support**: Includes native launchers for Linux/macOS Bash (`./kartoos`), Windows PowerShell (`kartoos.ps1`), and Windows CMD (`kartoos.cmd`), supporting both ASCII and Unicode/Punycode (`xn--`) domains.
 
 ---
@@ -119,7 +119,7 @@ export KARTOOS_IMAGE="kartoos:dev"
 
 ### 3. Host launchers
 
-The repository includes Bash, PowerShell, and CMD launchers. They use the helpers under `output_creation/create_output.*` to prepare the selected host output directory, then mount it into Docker at `/output`.
+The repository includes Bash, PowerShell, and CMD launchers. They validate arguments and show local help before contacting Docker, prepare the selected host output directory with `output_creation/create_output.*`, and mount it into Docker at `/output`. The CMD launcher delegates to the PowerShell launcher so Windows argument and domain handling stay consistent.
 
 - **Linux / macOS / WSL**:
   ```bash
@@ -136,12 +136,13 @@ The repository includes Bash, PowerShell, and CMD launchers. They use the helper
   ```cmd
   kartoos.cmd example.com
   ```
+  `kartoos.cmd` requires Windows PowerShell, which is included with supported Windows versions.
 
 ---
 
 ## API Configuration (`api.env`)
 
-Kartoos reads optional API credentials from `api.env` in the repository root and mounts them into the container via `--env-file`. If you do not configure keys, passive free sources still work while keyed tools fail gracefully (`[x] <tool> error`) without halting the run.
+Kartoos reads optional API credentials from `api.env` in the repository root and mounts them into the container via `--env-file`. Without keys, free sources still run and optional keyed sources are marked skipped. A configured source that fails is recorded, but later stages continue; the final process exit code reports stage failures for automation.
 
 Edit `api.env` and populate the services you have keys for:
 
@@ -194,7 +195,7 @@ kartoos -h | --help
 | `dnsx` DNS Wordlist Bruteforce | Off | Off | **On** (up to `50,000` names; `60` DNS requests/sec; `1,800s` cap) |
 | `alterx` Permutations Cap / Timeouts | `25,000` (top 100 subs; `12` DNS req/sec; 10m generation / 40m resolution) | `50,000` (`25` DNS req/sec; 20m generation / 40m resolution) | `100,000` (`50` DNS req/sec; 30m generation / 45m resolution) |
 | `cloud_enum` | `-qs -t 10` (`180s` cap) | `-t 15` (`300s` cap) | `-t 20` (`600s` cap) |
-| `naabu` / `nmap` | `-tp 100` / `-sV` (`15` probes/sec) | `-tp 1000` / `-sV` (`30` probes/sec) | `-tp full` / `-sV -sC` (`60` probes/sec) |
+| `naabu` / `nmap` | `-tp 100` / `-sV` (`15` probes/sec; naabu `180s`; nmap `150s`/host, `30m` total) | `-tp 1000` / `-sV` (`30` probes/sec; naabu `360s`; nmap `270s`/host, `2h` total) | `-tp full` / `-sV -sC` (`60` probes/sec; naabu `720s`; nmap `510s`/host, `4h` total) |
 | `katana` Crawl Depth, Targets & JS Limit | `-d 3`, `30` targets, `2m` / up to `100` JS files | `-d 4`, `100` targets, `4m` / up to `300` JS files | `-d 5`, `250` targets, `6m` / up to `800` JS files |
 | `ffuf` VHosts (`110,000` words) | Top `500` words (`3` origins; `3` req/sec) | Full wordlist (`8` origins; `5` req/sec) | Full wordlist (`20` origins; `10` req/sec) |
 | `x8` Hidden Params (`52,322` words) | Top `500` words (`5` URLs; one request at a time, default pacing) | Full wordlist (`20` URLs; one request at a time, default pacing) | Full wordlist (`50` URLs; one request at a time, default pacing) |
@@ -205,7 +206,7 @@ kartoos -h | --help
 | `nikto` & `subzy` | Skipped | Enabled (`5` Nikto hosts) | Enabled (`15` Nikto hosts) |
 | `interactsh-client` (OAST) | Skipped | Skipped | **Enabled** |
 
-Cert Spotter fallback results cover unexpired certificate issuances. Without `CERTSPOTTER_API_KEY`, Kartoos uses one result page; with a key, it follows pagination for up to 20 pages.
+Cert Spotter fallback results cover unexpired certificate issuances. Without `CERTSPOTTER_API_KEY`, Kartoos uses one result page; with a key, it follows pagination for up to 20 pages, with a 10-minute total cap. If the cap is reached, results already collected are kept and the tool is marked timed out.
 
 With `--low-bandwidth`, DNS wordlist brute force is capped at `3` DNS requests/sec, at most `5,000` names, and `60m`; AlterX gets `45m` for generation and `60m` for DNS resolution at `3` requests/sec. DNS checks are capped at `8` requests/sec, FFUF at `2` requests/sec, and Nuclei at `3` requests/sec. x8 and Kiterunner keep one request stream / connection at a time and use each tool's default pacing, without an added delay. Passive tools get up to `45m`, Amass `75m` (`80m` hard cap), and crt.sh remains capped at `120s` per attempt so an upstream CT search outage does not stall discovery. These longer time limits let low-rate scans finish their smaller, deliberately paced workloads.
 
@@ -258,10 +259,10 @@ docker run --rm --entrypoint /opt/kartoos/src/04_crawling.sh \
 
 ## Output Directory Structure
 
-Every run creates `<output_dir>/<target>/<YYYY-MM-DD_HH-MM-SS>/` with consolidated files at each stage root, per-host subdirectories under `hosts/<host>/`, and tool-specific raw result files under each stage's `logs/` folder. Empty raw log files are omitted:
+Every run creates `<output_dir>/<target>/<UTC timestamp>/` with consolidated files at each stage root, per-host subdirectories under `hosts/<host>/`, and tool-specific raw result files under each stage's `logs/` folder. Timestamps include subsecond uniqueness to prevent two runs from sharing a directory. Empty result and log files are omitted:
 
 ```text
-<output_dir>/<target>/<YYYY-MM-DD_HH-MM-SS>/
+<output_dir>/<target>/<UTC timestamp>/
 ├── run.log                                   # ANSI-free full pipeline log
 ├── recon/
 │   ├── 01-subdomains/

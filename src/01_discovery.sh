@@ -138,7 +138,7 @@ _cleanup_01_discovery() {
     rm -f "${KARTOOS_CTRL_DIR}/skip-current" 2>/dev/null || true
     KARTOOS_ACTIVE_PARALLEL_PIDS=()
   fi
-  _kartoos_prune_empty_logs "$sub_logs"
+  _kartoos_prune_empty_files "$sub_dir"
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -223,8 +223,9 @@ _run_passive_subdomains() {
 
   if kartoos_tool_was_interrupted "$sf_rc"; then
     kartoos_ui_tool_skip "subfinder" "Ctrl+C"
-  elif [[ "$sf_rc" -eq 124 ]]; then
+  elif kartoos_tool_was_timed_out "$sf_rc"; then
     _merge_subs_file "$sf_out" "subfinder"
+    tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_timeout "subfinder" "partial: $_last_merge_summary"
   elif [[ "$sf_rc" -eq 0 ]]; then
     _merge_subs_file "$sf_out" "subfinder"
@@ -237,13 +238,14 @@ _run_passive_subdomains() {
   if kartoos_tool_was_interrupted "$af_rc"; then
     : > "$af_out"
     kartoos_ui_tool_skip "assetfinder" "Ctrl+C"
-  elif [[ "$af_rc" -eq 124 ]]; then
+  elif kartoos_tool_was_timed_out "$af_rc"; then
     if [[ -s "$af_raw" ]]; then
       _normalize_subs < "$af_raw" | sort -u > "$af_out"
     else
       : > "$af_out"
     fi
     _merge_subs_file "$af_out" "assetfinder"
+    tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_timeout "assetfinder" "partial: $_last_merge_summary"
   elif [[ "$af_rc" -eq 0 ]]; then
     if [[ -s "$af_raw" ]]; then
@@ -262,8 +264,9 @@ _run_passive_subdomains() {
   if kartoos_tool_has_key chaos; then
     if kartoos_tool_was_interrupted "$ch_rc"; then
       kartoos_ui_tool_skip "chaos" "Ctrl+C"
-    elif [[ "$ch_rc" -eq 124 ]]; then
+    elif kartoos_tool_was_timed_out "$ch_rc"; then
       _merge_subs_file "$ch_out" "chaos"
+      tool_failures=$((tool_failures + 1))
       kartoos_ui_tool_timeout "chaos" "partial: $_last_merge_summary"
     elif [[ "$ch_rc" -eq 0 ]]; then
       _merge_subs_file "$ch_out" "chaos"
@@ -279,8 +282,9 @@ _run_passive_subdomains() {
   if kartoos_tool_has_key github-subdomains; then
     if kartoos_tool_was_interrupted "$gh_rc"; then
       kartoos_ui_tool_skip "github-subdomains" "Ctrl+C"
-    elif [[ "$gh_rc" -eq 124 ]]; then
+    elif kartoos_tool_was_timed_out "$gh_rc"; then
       _merge_subs_file "$gh_out" "github-subdomains"
+      tool_failures=$((tool_failures + 1))
       kartoos_ui_tool_timeout "github-subdomains" "partial: $_last_merge_summary"
     elif [[ "$gh_rc" -eq 0 ]]; then
       _merge_subs_file "$gh_out" "github-subdomains"
@@ -301,6 +305,7 @@ _run_passive_subdomains() {
   local crt_http_code="unknown"
   local crt_json_ok=0
   local crt_try_fallback=0
+  local crt_diag_ref="no diagnostic details captured"
   kartoos_ui_tool_start "crt.sh"
   : > "$crt_json"
   _kartoos_run_controlled curl -fsSL --connect-timeout 15 --max-time "$crt_timeout" --retry 1 --retry-delay 2 --retry-max-time 15 \
@@ -324,7 +329,15 @@ _run_passive_subdomains() {
       | sort -u > "$crt_out" || true
     if [[ -s "$crt_out" ]]; then
       _merge_subs_file "$crt_out" "crt.sh"
-      kartoos_ui_tool_done "crt.sh" "$_last_merge_summary"
+      if kartoos_tool_was_timed_out "$crt_rc" || [[ "$crt_rc" -eq 28 ]]; then
+        tool_failures=$((tool_failures + 1))
+        kartoos_ui_tool_timeout "crt.sh" "partial: $_last_merge_summary"
+      elif [[ "$crt_rc" -ne 0 ]]; then
+        tool_failures=$((tool_failures + 1))
+        kartoos_ui_tool_fail "crt.sh"
+      else
+        kartoos_ui_tool_done "crt.sh" "$_last_merge_summary"
+      fi
     else
       kartoos_log "crt.sh" "valid JSON returned no names matching ${target}; trying Cert Spotter fallback"
       crt_try_fallback=1
@@ -341,6 +354,7 @@ _run_passive_subdomains() {
     local cs_out="${sub_logs}/certspotter_fallback.txt"
     local cs_rc=0
     local cs_json_ok=0 cs_page_count=0 cs_page_limit=1 cs_after=""
+    local cs_total_timeout=600 cs_started_at="$SECONDS"
     local -a cs_auth_args=()
     if [[ -n "${CERTSPOTTER_API_KEY:-}" ]]; then
       local cs_auth_config="${stage_tmp}/certspotter-curl.conf"
@@ -354,7 +368,17 @@ _run_passive_subdomains() {
     : > "$cs_out"
     : > "$cs_rows"
     while (( cs_page_count < cs_page_limit )) && [[ "$cs_rc" -eq 0 ]]; do
-      local -a cs_args=(curl -fsSL --connect-timeout 15 --max-time 60 --retry 2 --retry-delay 2 --get)
+      local cs_remaining=$(( cs_total_timeout - (SECONDS - cs_started_at) ))
+      if (( cs_remaining <= 0 )); then
+        cs_rc=124
+        break
+      fi
+      local cs_page_timeout=60
+      (( cs_remaining < cs_page_timeout )) && cs_page_timeout="$cs_remaining"
+      local -a cs_args=(
+        timeout -k 3 "$cs_page_timeout" curl -fsSL --connect-timeout 15
+        --max-time "$cs_page_timeout" --retry 2 --retry-delay 2 --get
+      )
       cs_args+=("${cs_auth_args[@]}")
       cs_args+=(--data-urlencode "domain=${target}" --data-urlencode "include_subdomains=true" \
         --data-urlencode "match_wildcards=true" --data-urlencode "expand=dns_names")
@@ -381,17 +405,29 @@ _run_passive_subdomains() {
       [[ -n "${CERTSPOTTER_API_KEY:-}" && -n "$cs_after" ]] || break
     done
 
+    if [[ -s "$crt_diag" ]]; then
+      crt_diag_ref="details: ${sub_logs}/crtsh_error.log"
+    fi
+
     if kartoos_tool_was_interrupted "$cs_rc"; then
       kartoos_ui_tool_skip "crt.sh" "Ctrl+C"
     elif [[ "$cs_json_ok" -eq 1 ]]; then
       jq -r '.dns_names[]? // empty' "$cs_rows" 2>>"$crt_diag" \
         | _normalize_subs \
         | sort -u > "$cs_out" || true
+      if [[ -s "$crt_diag" ]]; then
+        crt_diag_ref="details: ${sub_logs}/crtsh_error.log"
+      fi
       cp -f "$cs_out" "$crt_out"
       _merge_subs_file "$crt_out" "certspotter-fallback"
       if [[ "$cs_rc" -ne 0 ]]; then
         kartoos_log "crt.sh" "Cert Spotter pagination stopped at page ${cs_page_count} (exit ${cs_rc}); kept partial results"
-        kartoos_ui_tool_done "crt.sh" "partial fallback: $_last_merge_summary"
+        tool_failures=$((tool_failures + 1))
+        if kartoos_tool_was_timed_out "$cs_rc" || [[ "$cs_rc" -eq 28 ]]; then
+          kartoos_ui_tool_timeout "crt.sh" "partial fallback: $_last_merge_summary"
+        else
+          kartoos_ui_tool_fail "crt.sh"
+        fi
       elif [[ -n "${CERTSPOTTER_API_KEY:-}" && "$cs_page_count" -ge "$cs_page_limit" ]]; then
         kartoos_log "crt.sh" "Cert Spotter page cap reached (${cs_page_limit}); returned ${_last_merge_summary}"
         kartoos_ui_tool_done "crt.sh" "fallback capped: $_last_merge_summary"
@@ -399,13 +435,13 @@ _run_passive_subdomains() {
         kartoos_log "crt.sh" "Cert Spotter fallback returned ${_last_merge_summary} across ${cs_page_count} page(s)"
         kartoos_ui_tool_done "crt.sh" "fallback: $_last_merge_summary"
       fi
-    elif [[ "$crt_rc" -eq 28 || "$cs_rc" -eq 28 ]]; then
+    elif [[ "$crt_rc" -eq 28 || "$cs_rc" -eq 28 ]] || kartoos_tool_was_timed_out "$crt_rc" || kartoos_tool_was_timed_out "$cs_rc"; then
       tool_failures=$((tool_failures + 1))
-      kartoos_log "crt.sh" "crt.sh and Cert Spotter fallback timed out; see ${sub_logs}/crtsh_error.log"
+      kartoos_log "crt.sh" "crt.sh and Cert Spotter fallback timed out; ${crt_diag_ref}"
       kartoos_ui_tool_timeout "crt.sh" "both CT sources timed out"
     else
       tool_failures=$((tool_failures + 1))
-      kartoos_log "crt.sh" "crt.sh exit ${crt_rc}; Cert Spotter fallback exit ${cs_rc}; see ${sub_logs}/crtsh_error.log"
+      kartoos_log "crt.sh" "crt.sh exit ${crt_rc}; Cert Spotter fallback exit ${cs_rc}; ${crt_diag_ref}"
       kartoos_ui_tool_fail "crt.sh"
     fi
   fi
@@ -444,7 +480,8 @@ _run_passive_subdomains() {
     kartoos_ui_tool_skip "amass" "Ctrl+C"
   elif [[ "$am_rc" -eq 0 ]]; then
     kartoos_ui_tool_done "amass" "$_last_merge_summary"
-  elif [[ "$am_rc" -eq 124 ]]; then
+  elif kartoos_tool_was_timed_out "$am_rc"; then
+    tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_timeout "amass" "partial: $_last_merge_summary"
   else
     tool_failures=$((tool_failures + 1))
@@ -477,8 +514,9 @@ _run_wordlist_bruteforce() {
     -t "$dnsx_threads" -rl "$dns_bruteforce_rate" -retry 1 -o "$dnsx_out" >/dev/null 2>&1 || dnsx_rc=$?
   if kartoos_tool_was_interrupted "$dnsx_rc"; then
     kartoos_ui_tool_skip "dnsx-bruteforce" "Ctrl+C"
-  elif [[ "$dnsx_rc" -eq 124 ]]; then
+  elif kartoos_tool_was_timed_out "$dnsx_rc"; then
     _merge_subs_file "$dnsx_out" "dnsx-bruteforce"
+    tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_timeout "dnsx-bruteforce" "partial: $_last_merge_summary"
   elif [[ "$dnsx_rc" -eq 0 ]]; then
     _merge_subs_file "$dnsx_out" "dnsx-bruteforce"
@@ -509,15 +547,16 @@ _run_alterx_permutations() {
   local ax_rc=0
   kartoos_ui_tool_start "alterx+dnsx"
   : > "$alt_cand"
-  _kartoos_run_controlled timeout --foreground -k 3 "$alterx_timeout" alterx -l "$alt_seed" -en -silent </dev/null > "$alt_cand" 2>/dev/null || ax_rc=$?
+  _kartoos_run_controlled timeout -k 3 "$alterx_timeout" alterx -l "$alt_seed" -en -silent </dev/null > "$alt_cand" 2>/dev/null || ax_rc=$?
   if kartoos_tool_was_interrupted "$ax_rc"; then
     : > "$alt_out"
     kartoos_ui_tool_skip "alterx+dnsx" "Ctrl+C"
     return 0
-  elif [[ "$ax_rc" -eq 124 ]]; then
+  elif kartoos_tool_was_timed_out "$ax_rc"; then
     ax_timed_out=1
     if [[ ! -s "$alt_cand" ]]; then
       : > "$alt_out"
+      tool_failures=$((tool_failures + 1))
       kartoos_ui_tool_timeout "alterx+dnsx" "no candidates generated"
       return 0
     fi
@@ -541,18 +580,19 @@ _run_alterx_permutations() {
   fi
 
   local dx_rc=0
-  _kartoos_run_controlled timeout --foreground -k 3 "$alterx_dnsx_timeout" dnsx -l "$alt_cand" -silent -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -t "$dnsx_threads" -rl "$alterx_dnsx_rate" -o "$alt_raw" </dev/null >/dev/null 2>&1 || dx_rc=$?
+  _kartoos_run_controlled timeout -k 3 "$alterx_dnsx_timeout" dnsx -l "$alt_cand" -silent -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -t "$dnsx_threads" -rl "$alterx_dnsx_rate" -o "$alt_raw" </dev/null >/dev/null 2>&1 || dx_rc=$?
   if kartoos_tool_was_interrupted "$dx_rc"; then
     : > "$alt_out"
     kartoos_ui_tool_skip "alterx+dnsx" "Ctrl+C"
-  elif [[ "$dx_rc" -eq 0 ]] || [[ "$dx_rc" -eq 124 ]]; then
+  elif [[ "$dx_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$dx_rc"; then
     if [[ -s "$alt_raw" ]]; then
       _normalize_subs < "$alt_raw" | sort -u > "$alt_out"
     else
       : > "$alt_out"
     fi
     _merge_subs_file "$alt_out" "alterx"
-    if [[ "$dx_rc" -eq 124 || "$ax_timed_out" -eq 1 ]]; then
+    if kartoos_tool_was_timed_out "$dx_rc" || [[ "$ax_timed_out" -eq 1 ]]; then
+      tool_failures=$((tool_failures + 1))
       kartoos_ui_tool_timeout "alterx+dnsx" "partial: $_last_merge_summary"
     else
       kartoos_ui_tool_done "alterx+dnsx" "$_last_merge_summary"
@@ -583,7 +623,7 @@ _run_dns_alive_check() {
     : > "$dns_alive_subs"
     dnsx_ok=0
     kartoos_ui_tool_skip "dnsx" "Ctrl+C"
-  elif [[ "$dx_rc" -eq 124 ]]; then
+  elif kartoos_tool_was_timed_out "$dx_rc"; then
     if [[ -s "$dns_raw" ]]; then
       _normalize_subs < "$dns_raw" | sort -u > "$dns_alive_subs"
     else
@@ -594,6 +634,7 @@ _run_dns_alive_check() {
     if [[ -s "$dns_alive_subs" ]]; then
       dns_found="$(wc -l < "$dns_alive_subs" | tr -d '[:space:]')"
     fi
+    tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_timeout "dnsx" "partial: ${dns_found} alive"
   elif [[ "$dx_rc" -eq 0 ]]; then
     if [[ -s "$dns_raw" ]]; then
@@ -635,7 +676,7 @@ _run_http_alive_check() {
     : > "$httpx_out"
     : > "$http_alive_subs"
     kartoos_ui_tool_skip "httpx" "Ctrl+C"
-  elif [[ "$hx_rc" -eq 124 ]]; then
+  elif kartoos_tool_was_timed_out "$hx_rc"; then
     if [[ -s "$httpx_out" ]]; then
       tr '[:upper:]' '[:lower:]' < "$httpx_out" \
         | sed -E 's#^https?://##; s#[/?#].*$##; s#^[^@]+@##; s#:[0-9]+$##' \
@@ -648,6 +689,7 @@ _run_http_alive_check() {
     if [[ -s "$http_alive_subs" ]]; then
       http_found="$(wc -l < "$http_alive_subs" | tr -d '[:space:]')"
     fi
+    tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_timeout "httpx" "partial: ${http_found} alive"
   elif [[ "$hx_rc" -eq 0 ]]; then
     if [[ -s "$httpx_out" ]]; then
@@ -697,6 +739,4 @@ dns_count="$(wc -l < "$dns_alive_subs" | tr -d '[:space:]')"
 http_count="$(wc -l < "$http_alive_subs" | tr -d '[:space:]')"
 _kartoos_append_log "[01_discovery] Summary: ${final_count} all (${all_subs}), ${dns_count} dns-alive (${dns_alive_subs}), ${http_count} http-alive (${http_alive_subs}) (${tool_failures} error(s))"
 
-if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
-  kartoos_ui_module_done "01_discovery" "${final_count} all, ${dns_count} dns, ${http_count} http"
-fi
+kartoos_finish_stage "01_discovery" "${final_count} all, ${dns_count} dns, ${http_count} http" "$tool_failures" || exit $?

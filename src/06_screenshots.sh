@@ -48,7 +48,7 @@ shot_count=0
 stage_tmp="$(mktemp -d)"
 _cleanup_06_screenshots() {
   _kartoos_restore_pause_tty
-  _kartoos_prune_empty_logs "$shots_logs"
+  _kartoos_prune_empty_files "$shots_root"
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -157,12 +157,42 @@ PY
     else
       printf '%s\n' "$target" > "$seed_hosts"
     fi
+    local seed_limit=225 seed_timeout=240
+    case "$KARTOOS_MODE" in
+      quick) seed_limit=75; seed_timeout=120 ;;
+      deep) seed_limit=600; seed_timeout=360 ;;
+    esac
+    if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
+      seed_limit=30
+      seed_timeout=180
+    fi
+    head -n "$seed_limit" "$seed_hosts" > "${seed_hosts}.capped"
+    mv -f "${seed_hosts}.capped" "$seed_hosts"
     local seed_httpx_rate=10
     if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
       seed_httpx_rate=5
     fi
-    kartoos_run_tool httpx -l "$seed_hosts" -silent -nc -duc -no-stdin -t 5 -rl "$seed_httpx_rate" -timeout 8 -retries 1 \
-      >> "$shot_targets" 2>/dev/null || true
+    local seed_httpx_rc=0
+    kartoos_ui_tool_start "httpx-seed"
+    KARTOOS_TOOL_TIMEOUT="$seed_timeout" kartoos_run_tool httpx -l "$seed_hosts" -silent -nc -duc -no-stdin -t 5 -rl "$seed_httpx_rate" -timeout 8 -retries 1 \
+      >> "$shot_targets" 2>/dev/null || seed_httpx_rc=$?
+    if kartoos_tool_was_interrupted "$seed_httpx_rc"; then
+      kartoos_ui_tool_skip "httpx-seed" "Ctrl+C"
+    elif kartoos_tool_was_timed_out "$seed_httpx_rc"; then
+      local seed_live_count=0
+      seed_live_count="$(grep -Ec '^https?://' "$shot_targets" 2>/dev/null || true)"
+      tool_failures=$((tool_failures + 1))
+      kartoos_ui_tool_timeout "httpx-seed" "partial: ${seed_live_count} live"
+    elif [[ "$seed_httpx_rc" -ne 0 ]]; then
+      local seed_live_count=0
+      seed_live_count="$(grep -Ec '^https?://' "$shot_targets" 2>/dev/null || true)"
+      tool_failures=$((tool_failures + 1))
+      kartoos_ui_tool_fail "httpx-seed" "partial: ${seed_live_count} live"
+    else
+      local seed_live_count=0
+      seed_live_count="$(grep -Ec '^https?://' "$shot_targets" 2>/dev/null || true)"
+      kartoos_ui_tool_done "httpx-seed" "${seed_live_count} live"
+    fi
   fi
 
   local max_shots=75 gw_threads=6 gw_page_timeout=15 gw_delay=2 gw_cmd_timeout=300
@@ -218,7 +248,7 @@ PY
 
   kartoos_ui_tool_start "gowitness"
   local gw_rc=0
-  _kartoos_run_controlled timeout --foreground -k 3 "$gw_cmd_timeout" gowitness scan file -f "$shot_dedup" \
+  _kartoos_run_controlled timeout -k 3 "$gw_cmd_timeout" gowitness scan file -f "$shot_dedup" \
     --chrome-path "$chrome_bin" \
     -s "$gw_stage_imgs" \
     --screenshot-format png \
@@ -301,7 +331,10 @@ PY
 
   if kartoos_tool_was_interrupted "$gw_rc"; then
     kartoos_ui_tool_skip "gowitness" "Ctrl+C"
-  elif [[ "$gw_rc" -ne 0 && "$shot_count" -eq 0 ]]; then
+  elif kartoos_tool_was_timed_out "$gw_rc"; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_timeout "gowitness" "partial: ${shot_count} captured"
+  elif [[ "$gw_rc" -ne 0 ]]; then
     tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_fail "gowitness"
   else
@@ -315,6 +348,4 @@ _run_screenshots
 
 _kartoos_append_log "[06_screenshots] Summary: screenshots=${shot_count} (${tool_failures} error(s))"
 
-if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
-  kartoos_ui_module_done "06_screenshots" "${shot_count} shots"
-fi
+kartoos_finish_stage "06_screenshots" "${shot_count} shots" "$tool_failures" || exit $?

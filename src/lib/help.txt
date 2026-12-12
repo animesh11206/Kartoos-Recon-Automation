@@ -1,0 +1,54 @@
+Kartoos — authorized, containerized reconnaissance pipeline
+
+Usage:
+  kartoos <target> [OPTIONS]
+  kartoos --help
+
+Target:
+  A domain name you are authorized to assess. ASCII, Unicode IDN, and
+  Punycode names are supported (for example, example.com or münchen.de).
+
+Options:
+  -o, --output <dir>   Host directory for scan results (Bash/PowerShell launchers)
+                       Default: the Kartoos installation directory
+                       Also accepts -o=<dir> and --output=<dir>
+      --quick          Shorter, narrower scan profile
+      --deep           Broader scan profile; takes longer and sends more requests
+      --low-bandwidth  Reduce request rates and concurrency
+      --no-portscan    Skip port and service discovery
+      --no-screenshots Skip browser screenshots
+      --no-vuln        Skip vulnerability checks
+  -h, --help           Show this page and exit
+
+Profiles:
+  Standard is the default. --quick and --deep cannot be combined.
+  --low-bandwidth can be combined with any profile.
+
+Output:
+  <output>/<target>/<UTC timestamp>/
+  Each run contains recon results, JavaScript findings, per-host summaries,
+  tool logs, and run.log. Empty diagnostic logs are omitted.
+
+Controls (interactive terminal):
+  Ctrl+P          Stop running command(s) and pause; press again to rerun them
+  Ctrl+C          Skip the current tool
+  Ctrl+C twice    Abort the pipeline (press twice within 2 seconds)
+  Ctrl+]          Detach from the Docker container
+  Tool status rows update in place on a terminal; ANSI-free statuses go to run.log.
+
+Command time limits:
+  Each external tool has a maximum run time. A timed-out command and its child
+  processes are stopped, partial results are kept, and later stages continue.
+  The run exits with an error status if any tool times out or fails.
+
+Examples:
+  ./kartoos example.com --quick --no-portscan
+  ./kartoos münchen.de --deep --low-bandwidth --output ~/recon-runs
+  .\kartoos.ps1 example.com --no-vuln --output C:\ReconOutput
+  docker run --rm -it -v "$PWD/runs:/output" kartoos:latest example.com --quick
+
+For direct Docker runs, mount the host results directory at /output; the -o/--output
+option is handled by the host launchers and is not a container-side option.
+
+Only scan assets for which you have explicit authorization. Docker must be
+installed and the Kartoos image must be built before starting a scan.

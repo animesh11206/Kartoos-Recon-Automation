@@ -54,7 +54,7 @@ live_count=0
 stage_tmp="$(mktemp -d)"
 _cleanup_05_httpx() {
   _kartoos_restore_pause_tty
-  _kartoos_prune_empty_logs "$httpx_logs"
+  _kartoos_prune_empty_files "$httpx_dir"
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -492,8 +492,13 @@ PY
 
   if kartoos_tool_was_interrupted "$hx_rc"; then
     kartoos_ui_tool_skip "httpx" "Ctrl+C"
-  elif [[ "$hx_rc" -eq 0 ]] || [[ "$hx_rc" -eq 124 && -s "$httpx_jsonl" ]]; then
-    kartoos_ui_tool_done "httpx" "${live_count} live / ${probed_count} probed"
+  elif [[ "$hx_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$hx_rc"; then
+    if kartoos_tool_was_timed_out "$hx_rc"; then
+      tool_failures=$((tool_failures + 1))
+      kartoos_ui_tool_timeout "httpx" "partial: ${live_count} live / ${probed_count} probed"
+    else
+      kartoos_ui_tool_done "httpx" "${live_count} live / ${probed_count} probed"
+    fi
   else
     : > "$httpx_jsonl"
     : > "$live_urls_file"
@@ -509,6 +514,4 @@ _run_stage5_httpx
 
 _kartoos_append_log "[05_httpx] Summary: probed=${probed_count}, live=${live_count} (${tool_failures} error(s))"
 
-if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
-  kartoos_ui_module_done "05_httpx" "${live_count} live"
-fi
+kartoos_finish_stage "05_httpx" "${live_count} live" "$tool_failures" || exit $?
