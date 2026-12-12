@@ -59,6 +59,7 @@ fi
 stage_tmp="$(mktemp -d)"
 _cleanup_02_infrastructure() {
   _kartoos_restore_pause_tty
+  _kartoos_prune_empty_logs "$infra_logs"
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs

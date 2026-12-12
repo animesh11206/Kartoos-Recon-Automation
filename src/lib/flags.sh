@@ -160,6 +160,14 @@ _kartoos_append_log() {
   fi
 }
 
+_kartoos_prune_empty_logs() {
+  local log_dir
+  for log_dir in "$@"; do
+    [[ -d "$log_dir" ]] || continue
+    find "$log_dir" -type f -empty -delete 2>/dev/null || true
+  done
+}
+
 kartoos_log() {
   local component="$1"
   shift
@@ -323,8 +331,11 @@ kartoos_ui_tool_start() {
   local text
   printf -v text '  [~] %-18s looking... (%s)' "$tool" "$clock_now"
   if [[ "${KARTOOS_PARALLEL_GROUP:-0}" -eq 1 ]]; then
-    printf '%s%s%s\n' "$KARTOOS_CLR_CYAN" "$text" "$KARTOOS_CLR_RESET"
+    # Concurrent children cannot safely rewrite one another's terminal rows.
+    # Emit only the final state for these tools to keep one line per tool.
     KARTOOS_UI_TOOL_LIVE=0
+    _kartoos_append_log "$text"
+    return 0
   elif [[ -t 1 ]]; then
     printf '%s%s%s' "$KARTOOS_CLR_CYAN" "$text" "$KARTOOS_CLR_RESET"
     KARTOOS_UI_TOOL_LIVE=1

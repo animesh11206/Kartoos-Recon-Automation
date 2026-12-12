@@ -162,6 +162,7 @@ _cleanup_04_crawling() {
     [[ -n "${KARTOOS_CTRL_DIR:-}" ]] && rm -f "${KARTOOS_CTRL_DIR}/skip-current" 2>/dev/null || true
     KARTOOS_ACTIVE_PARALLEL_PIDS=()
   fi
+  _kartoos_prune_empty_logs "$urls_logs" "$content_logs" "$js_logs"
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs

@@ -50,7 +50,7 @@ The scan profile controls how much work each stage performs. `--quick` reduces s
   6. **`06_screenshots` — Headless Visual Capture**: Captures PNG screenshots and page titles across live HTTP URLs, non-80/443 HTTP services, DNS-resolvable VHosts, GraphQL endpoints, and verified Stage 5 URLs using `gowitness` v3 and headless Chromium, organized under `screenshots/hosts/<host>/`. Skippable via `--no-screenshots`.
   7. **`07_vuln` — Vulnerability & Takeover Scanning**: Runs `nuclei`, `nikto` (`standard`/`deep`), `subzy` subdomain takeover checks (`standard`/`deep`), and `interactsh-client` OAST out-of-band listeners (`deep`) against verified live targets, sorting findings by severity (`CRITICAL` → `INFO`) both globally and per host. Skippable via `--no-vuln`.
 - **Clean Consolidated & Per-Host Output Layout**: Every stage produces consolidated top-level file(s), per-host subdirectories (`hosts/<host>/`), and raw tool artifacts (`logs/`).
-- **Unified Terminal UI & Clean Logs**: Real-time ANSI status updates on TTY (`[~]` running, `[+]` done with counts and timing, `[-]` skipped, `[x]` error) paired with an ANSI-free `run.log` at the run root. Respects `NO_COLOR`.
+- **Unified Terminal UI & Clean Logs**: Sequential tools update one live terminal line from running to done/error on TTY; parallel tools print one final status line each to avoid interleaved duplicate lines. ANSI-free status lines are recorded in `run.log`. Empty raw tool logs are removed at stage exit, and diagnostic logs are kept only when they contain details. Respects `NO_COLOR`.
 - **Pause and Resume**: Press `Ctrl+P` during a running tool to stop that command and pause the scan. Press `Ctrl+P` again to rerun the interrupted command and continue; the terminal's Docker detach shortcut is changed to `Ctrl+]` in the supplied launchers so it does not conflict.
 - **Centralized API Key Management (`api.env`)**: Renders scoped provider configs at runtime for `subfinder`, `amass`, `gau`, `github-subdomains`, `chaos`, `asnmap`, `trufflehog`, `nuclei`, and `interactsh-client` with `0600` temp permissions and automatic cleanup.
 - **Fault-Tolerant Execution**: Individual tool timeouts, missing API keys, or unreachable endpoints mark `[x] <tool> error` without aborting downstream pipeline stages.
@@ -258,7 +258,7 @@ docker run --rm --entrypoint /opt/kartoos/src/04_crawling.sh \
 
 ## Output Directory Structure
 
-Every run creates `<output_dir>/<target>/<YYYY-MM-DD_HH-MM-SS>/` with consolidated files at each stage root, per-host subdirectories under `hosts/<host>/`, and raw tool output under `logs/`:
+Every run creates `<output_dir>/<target>/<YYYY-MM-DD_HH-MM-SS>/` with consolidated files at each stage root, per-host subdirectories under `hosts/<host>/`, and tool-specific raw result files under each stage's `logs/` folder. Empty raw log files are omitted:
 
 ```text
 <output_dir>/<target>/<YYYY-MM-DD_HH-MM-SS>/

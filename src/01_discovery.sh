@@ -139,6 +139,7 @@ _cleanup_01_discovery() {
     rm -f "${KARTOOS_CTRL_DIR}/skip-current" 2>/dev/null || true
     KARTOOS_ACTIVE_PARALLEL_PIDS=()
   fi
+  _kartoos_prune_empty_logs "$sub_logs"
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
@@ -294,12 +295,11 @@ _run_passive_subdomains() {
 
   local crt_json="${stage_tmp}/crtsh.json"
   local crt_out="${sub_logs}/crtsh.txt"
-  local crt_diag="${sub_logs}/crtsh_error.log"
+  local crt_diag="${stage_tmp}/crtsh_error.log"
   local crt_rc=0
   local crt_json_ok=0
   local crt_try_fallback=0
   kartoos_ui_tool_start "crt.sh"
-  : > "$crt_diag"
   : > "$crt_json"
   _kartoos_run_controlled curl -fsSL --connect-timeout 20 --max-time "$crt_timeout" --retry 4 --retry-delay 3 --retry-max-time 90 \
     --retry-connrefused --get --data-urlencode "q=%.${target}" --data-urlencode "output=json" --data-urlencode "deduplicate=Y" \
@@ -395,13 +395,17 @@ _run_passive_subdomains() {
       fi
     elif [[ "$crt_rc" -eq 28 || "$cs_rc" -eq 28 ]]; then
       tool_failures=$((tool_failures + 1))
-      kartoos_log "crt.sh" "crt.sh and Cert Spotter fallback timed out; see ${crt_diag}"
+      kartoos_log "crt.sh" "crt.sh and Cert Spotter fallback timed out; see ${sub_logs}/crtsh_error.log"
       kartoos_ui_tool_timeout "crt.sh" "both CT sources timed out"
     else
       tool_failures=$((tool_failures + 1))
-      kartoos_log "crt.sh" "crt.sh exit ${crt_rc}; Cert Spotter fallback exit ${cs_rc}; see ${crt_diag}"
+      kartoos_log "crt.sh" "crt.sh exit ${crt_rc}; Cert Spotter fallback exit ${cs_rc}; see ${sub_logs}/crtsh_error.log"
       kartoos_ui_tool_fail "crt.sh"
     fi
+  fi
+
+  if [[ -s "$crt_diag" ]]; then
+    cp -f "$crt_diag" "${sub_logs}/crtsh_error.log"
   fi
 
   local amass_dir="${stage_tmp}/amass_db"

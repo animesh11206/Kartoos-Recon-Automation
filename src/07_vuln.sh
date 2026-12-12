@@ -77,6 +77,7 @@ _cleanup_07_vuln() {
     kill "$interactsh_pid" 2>/dev/null || true
     wait "$interactsh_pid" 2>/dev/null || true
   fi
+  _kartoos_prune_empty_logs "$vuln_logs"
   rm -rf -- "$stage_tmp"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
     cleanup_kartoos_api_configs
