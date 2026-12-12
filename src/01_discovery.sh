@@ -17,6 +17,7 @@ all_subs="${sub_dir}/all_subdomains.txt"
 dns_alive_subs="${sub_dir}/alive_subdomains_dns.txt"
 http_alive_subs="${sub_dir}/alive_subdomains_http.txt"
 httpx_out="${sub_logs}/httpx_alive.txt"
+dnsx_alive_jsonl="${sub_logs}/dnsx_alive.jsonl"
 
 : > "$all_subs"
 : > "$dns_alive_subs"
@@ -31,7 +32,9 @@ KARTOOS_ACTIVE_PARALLEL_PIDS=()
 
 # Mode calibration for stage 1 discovery timeouts and permutation limits
 passive_tool_timeout=1200
-amass_timeout_mins=30
+passive_tool_stall_timeout=180
+amass_timeout_mins=8
+amass_stall_timeout=300
 amass_dns_queries=50
 crt_timeout=120
 alterx_max_subs=0
@@ -44,30 +47,41 @@ dns_bruteforce_rate=20
 dnsx_alive_timeout=1200
 dnsx_threads=10
 dnsx_rate=30
+dnsx_retry_count=2
+dnsx_query_timeout=3s
+httpx_alive_threads=10
+httpx_alive_req_timeout=10
+httpx_alive_retries=1
 httpx_alive_timeout=1200
 httpx_alive_rate=15
 
 case "$KARTOOS_MODE" in
   quick)
     passive_tool_timeout=600
-    amass_timeout_mins=15
+    amass_timeout_mins=3
+    amass_stall_timeout=180
     amass_dns_queries=25
     alterx_timeout=600
     alterx_max_subs=100
-    alterx_max_perms=25000
-    alterx_dnsx_timeout=2400
-    alterx_dnsx_rate=12
+    # Keep quick permutation DNS work inside a short, measurable budget.
+    # This is generated work, not a bundled wordlist scan.
+    alterx_max_perms=300
+    alterx_dnsx_timeout=120
+    alterx_dnsx_rate=8
     dns_bruteforce_timeout=600
     dns_bruteforce_rate=10
-    dnsx_alive_timeout=600
+    dnsx_alive_timeout=360
     dnsx_threads=8
     dnsx_rate=20
+    dnsx_retry_count=1
+    dnsx_query_timeout=2s
     httpx_alive_timeout=600
     httpx_alive_rate=10
     ;;
   standard)
     passive_tool_timeout=1200
-    amass_timeout_mins=30
+    amass_timeout_mins=8
+    amass_stall_timeout=300
     amass_dns_queries=50
     alterx_timeout=1200
     alterx_max_subs=0
@@ -84,7 +98,8 @@ case "$KARTOOS_MODE" in
     ;;
   deep)
     passive_tool_timeout=1800
-    amass_timeout_mins=60
+    amass_timeout_mins=15
+    amass_stall_timeout=480
     amass_dns_queries=75
     alterx_timeout=1800
     alterx_max_subs=0
@@ -102,21 +117,41 @@ case "$KARTOOS_MODE" in
 esac
 
 if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
-  passive_tool_timeout=2700
-  amass_timeout_mins=75
+  # Low-bandwidth mode bounds both request rates and elapsed work. Permutation
+  # DNS checks are generated candidates, not bundled brute-force wordlists.
   amass_dns_queries=10
-  alterx_timeout=2700
-  alterx_max_subs=25
-  alterx_max_perms=5000
-  alterx_dnsx_timeout=3600
-  alterx_dnsx_rate=3
+  dnsx_alive_timeout=900
+  httpx_alive_timeout=600
+  alterx_dnsx_rate=4
+  dnsx_retry_count=1
+  dnsx_query_timeout=2s
+  httpx_alive_req_timeout=5
+  httpx_alive_retries=0
   dns_bruteforce_timeout=3600
   dns_bruteforce_rate=3
-  dnsx_alive_timeout=2700
-  dnsx_threads=2
-  dnsx_rate=8
-  httpx_alive_timeout=2700
+  # The rate limit applies to the DNSx request stream. Five workers sustain
+  # the conservative 4-host/s cap even when some resolvers time out.
+  dnsx_threads=5
+  dnsx_rate=4
+  httpx_alive_threads=5
   httpx_alive_rate=5
+  case "$KARTOOS_MODE" in
+    quick)
+      alterx_max_subs=10
+      alterx_max_perms=300
+      alterx_dnsx_timeout=240
+      ;;
+    standard)
+      alterx_max_subs=15
+      alterx_max_perms=750
+      alterx_dnsx_timeout=540
+      ;;
+    deep)
+      alterx_max_subs=25
+      alterx_max_perms=1500
+      alterx_dnsx_timeout=960
+      ;;
+  esac
 fi
 
 stage_tmp="$(mktemp -d)"
@@ -184,25 +219,33 @@ _run_passive_subdomains() {
   rm -f "${KARTOOS_CTRL_DIR}/skip-current" "${KARTOOS_CTRL_DIR}/pause" 2>/dev/null || true
   kartoos_ui_tool_start "subfinder"
   kartoos_ui_tool_start "assetfinder"
-  KARTOOS_ACTIVE_TOOL=subfinder KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool subfinder -d "$target" -all -silent -o "$sf_out" >/dev/null 2>&1 &
+  KARTOOS_ACTIVE_TOOL=subfinder KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" \
+  KARTOOS_PROGRESS_FILES="$sf_out" KARTOOS_STALL_TIMEOUT="$passive_tool_stall_timeout" \
+    kartoos_run_tool subfinder -d "$target" -all -silent -o "$sf_out" >/dev/null 2>&1 &
   sf_pid=$!
   passive_pids+=("$sf_pid")
   KARTOOS_ACTIVE_PARALLEL_PIDS+=("$sf_pid")
-  KARTOOS_ACTIVE_TOOL=assetfinder KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool assetfinder --subs-only "$target" > "$af_raw" 2>/dev/null &
+  KARTOOS_ACTIVE_TOOL=assetfinder KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" \
+  KARTOOS_PROGRESS_FILES="$af_raw" KARTOOS_STALL_TIMEOUT="$passive_tool_stall_timeout" \
+    kartoos_run_tool assetfinder --subs-only "$target" > "$af_raw" 2>/dev/null &
   af_pid=$!
   passive_pids+=("$af_pid")
   KARTOOS_ACTIVE_PARALLEL_PIDS+=("$af_pid")
 
   if kartoos_tool_has_key chaos; then
     kartoos_ui_tool_start "chaos"
-    KARTOOS_ACTIVE_TOOL=chaos KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool chaos -d "$target" -silent -o "$ch_out" >/dev/null 2>&1 &
+    KARTOOS_ACTIVE_TOOL=chaos KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" \
+    KARTOOS_PROGRESS_FILES="$ch_out" KARTOOS_STALL_TIMEOUT="$passive_tool_stall_timeout" \
+      kartoos_run_tool chaos -d "$target" -silent -o "$ch_out" >/dev/null 2>&1 &
     ch_pid=$!
     passive_pids+=("$ch_pid")
     KARTOOS_ACTIVE_PARALLEL_PIDS+=("$ch_pid")
   fi
   if kartoos_tool_has_key github-subdomains; then
     kartoos_ui_tool_start "github-subdomains"
-    KARTOOS_ACTIVE_TOOL=github-subdomains KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" kartoos_run_tool github-subdomains -d "$target" -k -o "$gh_out" >/dev/null 2>&1 &
+    KARTOOS_ACTIVE_TOOL=github-subdomains KARTOOS_TOOL_TIMEOUT="$passive_tool_timeout" \
+    KARTOOS_PROGRESS_FILES="$gh_out" KARTOOS_STALL_TIMEOUT="$passive_tool_stall_timeout" \
+      kartoos_run_tool github-subdomains -d "$target" -k -o "$gh_out" >/dev/null 2>&1 &
     gh_pid=$!
     passive_pids+=("$gh_pid")
     KARTOOS_ACTIVE_PARALLEL_PIDS+=("$gh_pid")
@@ -474,18 +517,30 @@ _run_passive_subdomains() {
   local amass_out="${sub_logs}/amass.txt"
   local amass_dns_records="${sub_logs}/amass_dns_records.txt"
   local amass_console="${sub_logs}/amass_console.log"
+  local amass_diagnostics="${sub_logs}/amass_diagnostics.log"
+  local amass_stall_marker="${stage_tmp}/amass_stalled.seconds"
   local am_rc=0
-  # Amass can keep draining graph/database work after its own timeout fires.
-  local amass_hard_timeout=$(( amass_timeout_mins * 60 + 300 ))
+  # Amass can keep draining graph/database work after its internal limit fires.
+  local amass_hard_timeout=$(( amass_timeout_mins * 60 + 60 ))
   mkdir -p "$amass_dir"
   : > "$amass_raw"
   : > "$amass_console"
+  : > "$amass_diagnostics"
+  rm -f "$amass_stall_marker"
   kartoos_ui_tool_start "amass"
-  KARTOOS_TOOL_TIMEOUT="$amass_hard_timeout" kartoos_run_tool amass enum -d "$target" \
+  KARTOOS_TOOL_TIMEOUT="$amass_hard_timeout" \
+  KARTOOS_PROGRESS_FILES="${amass_dir}/amass.log|${amass_dir}/amass.sqlite|${amass_diagnostics}|${amass_raw}|${amass_console}" \
+  KARTOOS_PROGRESS_DETAIL_FILE="$amass_diagnostics" \
+  KARTOOS_STALL_TIMEOUT="$amass_stall_timeout" KARTOOS_STALL_MARKER="$amass_stall_marker" \
+    kartoos_run_tool amass enum -d "$target" \
     -trf "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" \
     -rf "${KARTOOS_WORDLISTS}/resolvers.txt" \
-    -passive -max-dns-queries "$amass_dns_queries" \
-    -timeout "$amass_timeout_mins" -nocolor -dir "$amass_dir" -o "$amass_raw" >"$amass_console" 2>&1 || am_rc=$?
+    -passive -dns-qps "$amass_dns_queries" \
+    -timeout "$amass_timeout_mins" -log "$amass_diagnostics" -nocolor -dir "$amass_dir" \
+    -o "$amass_raw" >"$amass_console" 2>&1 || am_rc=$?
+  if [[ -s "$amass_diagnostics" ]]; then
+    cp -f "$amass_diagnostics" "${sub_logs}/amass_errors.log"
+  fi
   if [[ -s "$amass_raw" ]]; then
     {
       cat "$amass_raw"
@@ -524,7 +579,13 @@ PY
     kartoos_ui_tool_done "amass" "$_last_merge_summary"
   elif kartoos_tool_was_timed_out "$am_rc"; then
     tool_failures=$((tool_failures + 1))
-    kartoos_ui_tool_timeout "amass" "partial: $_last_merge_summary"
+    if [[ -s "$amass_stall_marker" ]]; then
+      local amass_idle_seconds
+      amass_idle_seconds="$(cat "$amass_stall_marker" 2>/dev/null || printf '0')"
+      kartoos_ui_tool_timeout "amass" "stalled after ${amass_idle_seconds}s without file progress; partial: $_last_merge_summary"
+    else
+      kartoos_ui_tool_timeout "amass" "partial: $_last_merge_summary"
+    fi
   else
     tool_failures=$((tool_failures + 1))
     kartoos_log "amass" "exit code ${am_rc}; parsed results: ${_last_merge_summary}; see ${amass_console}"
@@ -535,6 +596,7 @@ PY
 _run_wordlist_bruteforce() {
   local wordlist="${KARTOOS_WORDLISTS}/subdomain discovery.txt"
   local dnsx_out="${sub_logs}/dnsx_bruteforce.txt"
+  local dnsx_progress="${stage_tmp}/dnsx_bruteforce_progress.log"
 
   if [[ ! -s "$wordlist" ]]; then
     tool_failures=$((tool_failures + 1))
@@ -545,9 +607,15 @@ _run_wordlist_bruteforce() {
   local dnsx_rc=0
   kartoos_ui_tool_start "dnsx-bruteforce"
   : > "$dnsx_out"
-  KARTOOS_TOOL_TIMEOUT="$dns_bruteforce_timeout" kartoos_run_tool dnsx -d "$target" -w "$wordlist" \
-    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc \
-    -t "$dnsx_threads" -rl "$dns_bruteforce_rate" -retry 1 -o "$dnsx_out" >/dev/null 2>&1 || dnsx_rc=$?
+  : > "$dnsx_progress"
+  KARTOOS_TOOL_TIMEOUT="$dns_bruteforce_timeout" KARTOOS_PROGRESS_DETAIL_FILE="$dnsx_progress" \
+    kartoos_run_tool dnsx -d "$target" -w "$wordlist" \
+    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -stats -nc -duc \
+    -t "$dnsx_threads" -rl "$dns_bruteforce_rate" -retry "$dnsx_retry_count" -timeout "$dnsx_query_timeout" \
+    -o "$dnsx_out" >/dev/null 2>"$dnsx_progress" || dnsx_rc=$?
+  if [[ -s "$dnsx_progress" ]]; then
+    cp -f "$dnsx_progress" "${sub_logs}/dnsx_bruteforce_progress.log"
+  fi
   if kartoos_tool_was_interrupted "$dnsx_rc"; then
     kartoos_ui_tool_skip "dnsx-bruteforce" "Ctrl+C"
   elif kartoos_tool_was_timed_out "$dnsx_rc"; then
@@ -579,6 +647,7 @@ _run_alterx_permutations() {
 
   local alt_cand="${stage_tmp}/alterx.cands"
   local alt_raw="${stage_tmp}/alterx.raw"
+  local alt_dnsx_progress="${stage_tmp}/alterx_dnsx_progress.log"
   local ax_timed_out=0
   local ax_rc=0
   kartoos_ui_tool_start "alterx+dnsx"
@@ -616,7 +685,14 @@ _run_alterx_permutations() {
   fi
 
   local dx_rc=0
-  _kartoos_run_controlled timeout -k 3 "$alterx_dnsx_timeout" dnsx -l "$alt_cand" -silent -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -t "$dnsx_threads" -rl "$alterx_dnsx_rate" -o "$alt_raw" </dev/null >/dev/null 2>&1 || dx_rc=$?
+  : > "$alt_dnsx_progress"
+  KARTOOS_TOOL_TIMEOUT="$alterx_dnsx_timeout" KARTOOS_PROGRESS_DETAIL_FILE="$alt_dnsx_progress" \
+  _kartoos_run_controlled timeout -k 3 "$alterx_dnsx_timeout" dnsx -l "$alt_cand" -silent -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" \
+    -auto-wildcard -stats -nc -t "$dnsx_threads" -rl "$alterx_dnsx_rate" -retry "$dnsx_retry_count" -timeout "$dnsx_query_timeout" \
+    -o "$alt_raw" </dev/null >/dev/null 2>"$alt_dnsx_progress" || dx_rc=$?
+  if [[ -s "$alt_dnsx_progress" ]]; then
+    cp -f "$alt_dnsx_progress" "${sub_logs}/alterx_dnsx_progress.log"
+  fi
   if kartoos_tool_was_interrupted "$dx_rc"; then
     : > "$alt_out"
     kartoos_ui_tool_skip "alterx+dnsx" "Ctrl+C"
@@ -628,8 +704,15 @@ _run_alterx_permutations() {
     fi
     _merge_subs_file "$alt_out" "alterx"
     if kartoos_tool_was_timed_out "$dx_rc" || [[ "$ax_timed_out" -eq 1 ]]; then
-      tool_failures=$((tool_failures + 1))
-      kartoos_ui_tool_timeout "alterx+dnsx" "partial: $_last_merge_summary"
+      local dx_attempt_count=0
+      dx_attempt_count="$(sed -nE 's/.*Requests:[[:space:]]*([0-9]+)\/.*/\1/p' "$alt_dnsx_progress" | tail -n 1 | tr -d '[:space:]')"
+      [[ "$dx_attempt_count" =~ ^[0-9]+$ ]] || dx_attempt_count=0
+      if (( dx_attempt_count == 0 )) && [[ ! -s "$alt_out" ]]; then
+        tool_failures=$((tool_failures + 1))
+      else
+        kartoos_log "alterx+dnsx" "quick permutation budget reached after ${dx_attempt_count} DNS requests; keeping partial discoveries"
+      fi
+      kartoos_ui_tool_timeout "alterx+dnsx" "partial: $_last_merge_summary; ${dx_attempt_count} requests"
     else
       kartoos_ui_tool_done "alterx+dnsx" "$_last_merge_summary"
     fi
@@ -650,11 +733,26 @@ _run_dns_alive_check() {
   fi
 
   local dns_raw="${sub_logs}/dnsx_alive.txt"
-  : > "$dns_raw"
+  local dnsx_progress="${stage_tmp}/dnsx_alive_progress.log"
+  : > "$dnsx_alive_jsonl"
+  : > "$dnsx_progress"
   local dx_rc=0
   kartoos_ui_tool_start "dnsx"
-  KARTOOS_TOOL_TIMEOUT="$dnsx_alive_timeout" kartoos_run_tool dnsx -l "$all_subs" -a -aaaa -cname \
-    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t "$dnsx_threads" -rl "$dnsx_rate" -o "$dns_raw" >/dev/null 2>&1 || dx_rc=$?
+  KARTOOS_TOOL_TIMEOUT="$dnsx_alive_timeout" KARTOOS_PROGRESS_FILES="${dnsx_alive_jsonl}|${dnsx_progress}" \
+  KARTOOS_PROGRESS_DETAIL_FILE="$dnsx_progress" \
+  # These are already passively discovered names. Wildcard probing is useful
+  # for generated/brute-force candidates, but adds many DNS requests here.
+  KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool dnsx -l "$all_subs" -a -aaaa -cdn -asn -resp -j \
+    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -silent -stats -nc -duc -t "$dnsx_threads" -rl "$dnsx_rate" \
+    -retry "$dnsx_retry_count" -timeout "$dnsx_query_timeout" -o "$dnsx_alive_jsonl" >/dev/null 2>"$dnsx_progress" || dx_rc=$?
+  if [[ -s "$dnsx_progress" ]]; then
+    cp -f "$dnsx_progress" "${sub_logs}/dnsx_alive_progress.log"
+  fi
+  if [[ -s "$dnsx_alive_jsonl" ]]; then
+    jq -r '.host // empty' "$dnsx_alive_jsonl" 2>/dev/null | _normalize_subs | sort -u > "$dns_raw" || true
+  else
+    : > "$dns_raw"
+  fi
   if kartoos_tool_was_interrupted "$dx_rc"; then
     : > "$dns_alive_subs"
     dnsx_ok=0
@@ -670,7 +768,13 @@ _run_dns_alive_check() {
     if [[ -s "$dns_alive_subs" ]]; then
       dns_found="$(wc -l < "$dns_alive_subs" | tr -d '[:space:]')"
     fi
-    tool_failures=$((tool_failures + 1))
+    local dnsx_made_progress=0
+    if [[ -s "$dnsx_alive_jsonl" ]] || grep -aEq 'Requests:[[:space:]]*[1-9][0-9]*/' "$dnsx_progress" 2>/dev/null; then
+      dnsx_made_progress=1
+    fi
+    if (( dns_found == 0 && dnsx_made_progress == 0 )); then
+      tool_failures=$((tool_failures + 1))
+    fi
     kartoos_ui_tool_timeout "dnsx" "partial: ${dns_found} alive"
   elif [[ "$dx_rc" -eq 0 ]]; then
     if [[ -s "$dns_raw" ]]; then
@@ -696,10 +800,10 @@ _run_http_alive_check() {
   : > "$http_alive_subs"
 
   local http_input=""
-  if [[ -s "$dns_alive_subs" ]]; then
-    http_input="$dns_alive_subs"
-  elif [[ "$dnsx_ok" -eq 0 && -s "$all_subs" ]]; then
+  if [[ "$dnsx_ok" -eq 0 && -s "$all_subs" ]]; then
     http_input="$all_subs"
+  elif [[ -s "$dns_alive_subs" ]]; then
+    http_input="$dns_alive_subs"
   else
     kartoos_ui_tool_skip "httpx"
     return 0
@@ -707,7 +811,16 @@ _run_http_alive_check() {
 
   local hx_rc=0
   kartoos_ui_tool_start "httpx"
-  KARTOOS_TOOL_TIMEOUT="$httpx_alive_timeout" kartoos_run_tool httpx -l "$http_input" -silent -nc -duc -no-stdin -t 10 -rl "$httpx_alive_rate" -timeout 10 -retries 1 -o "$httpx_out" >/dev/null 2>&1 || hx_rc=$?
+  local httpx_progress="${stage_tmp}/httpx_alive_progress.log"
+  : > "$httpx_progress"
+  KARTOOS_TOOL_TIMEOUT="$httpx_alive_timeout" KARTOOS_PROGRESS_FILES="${httpx_out}|${httpx_progress}" \
+  KARTOOS_PROGRESS_DETAIL_FILE="$httpx_progress" \
+  KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool httpx -l "$http_input" -silent -stats -si 10 -nc -duc -no-stdin \
+    -t "$httpx_alive_threads" -rl "$httpx_alive_rate" -timeout "$httpx_alive_req_timeout" \
+    -retries "$httpx_alive_retries" -o "$httpx_out" >/dev/null 2>"$httpx_progress" || hx_rc=$?
+  if [[ -s "$httpx_progress" ]]; then
+    cp -f "$httpx_progress" "${sub_logs}/httpx_alive_progress.log"
+  fi
   if kartoos_tool_was_interrupted "$hx_rc"; then
     : > "$httpx_out"
     : > "$http_alive_subs"
@@ -725,7 +838,13 @@ _run_http_alive_check() {
     if [[ -s "$http_alive_subs" ]]; then
       http_found="$(wc -l < "$http_alive_subs" | tr -d '[:space:]')"
     fi
-    tool_failures=$((tool_failures + 1))
+    local httpx_made_progress=0
+    if [[ -s "$httpx_out" ]] || grep -aEq 'Requests:[[:space:]]*[1-9][0-9]*|Hosts:[[:space:]]*[1-9][0-9]*/' "$httpx_progress" 2>/dev/null; then
+      httpx_made_progress=1
+    fi
+    if (( http_found == 0 && httpx_made_progress == 0 )); then
+      tool_failures=$((tool_failures + 1))
+    fi
     kartoos_ui_tool_timeout "httpx" "partial: ${http_found} alive"
   elif [[ "$hx_rc" -eq 0 ]]; then
     if [[ -s "$httpx_out" ]]; then

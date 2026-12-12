@@ -48,7 +48,7 @@ _cleanup_03_probing() {
 trap _cleanup_03_probing EXIT
 
 _seed_ips_if_missing() {
-  if [[ -s "$ips_file" || -f "$dnsx_jsonl" ]]; then
+  if [[ -s "$ips_file" ]]; then
     return 0
   fi
 
@@ -66,9 +66,27 @@ _seed_ips_if_missing() {
   fi
 
   local dx_rc=0
+  local dnsx_seed_progress="${stage_tmp}/dnsx_seed_progress.log"
+  local dnsx_seed_timeout=180 dnsx_seed_retries=2 dnsx_seed_query_timeout=3s dnsx_seed_threads=5 dnsx_seed_rate=10
+  if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
+    dnsx_seed_timeout=1200
+    dnsx_seed_retries=1
+    dnsx_seed_query_timeout=2s
+    dnsx_seed_threads=5
+    dnsx_seed_rate=3
+  fi
+  : > "$dnsx_seed_progress"
   kartoos_ui_tool_start "dnsx-seed"
-  KARTOOS_TOOL_TIMEOUT=180 kartoos_run_tool dnsx -l "$seed_hosts" -a -aaaa -cname -cdn -resp -j \
-    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t 5 -rl 10 -o "$dnsx_jsonl" >/dev/null 2>&1 || dx_rc=$?
+  KARTOOS_TOOL_TIMEOUT="$dnsx_seed_timeout" KARTOOS_PROGRESS_FILES="${dnsx_jsonl}|${dnsx_seed_progress}" \
+  KARTOOS_PROGRESS_DETAIL_FILE="$dnsx_seed_progress" \
+  # Seed hosts come from passive discovery, so wildcard detection would add
+  # extra queries without improving the address map.
+  KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool dnsx -l "$seed_hosts" -a -aaaa -cname -cdn -resp -j \
+    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -silent -stats -nc -duc -t "$dnsx_seed_threads" -rl "$dnsx_seed_rate" \
+    -retry "$dnsx_seed_retries" -timeout "$dnsx_seed_query_timeout" -o "$dnsx_jsonl" >/dev/null 2>"$dnsx_seed_progress" || dx_rc=$?
+  if [[ -s "$dnsx_seed_progress" ]]; then
+    cp -f "$dnsx_seed_progress" "${infra_logs}/dnsx_seed_progress.log"
+  fi
   if kartoos_tool_was_interrupted "$dx_rc"; then
     kartoos_ui_tool_skip "dnsx-seed" "Ctrl+C"
     return 0
@@ -88,7 +106,9 @@ _seed_ips_if_missing() {
       return 0
     fi
     if kartoos_tool_was_timed_out "$dx_rc"; then
-      tool_failures=$((tool_failures + 1))
+      if [[ ! -s "$ips_file" && ! -s "$sub_ip_map" ]]; then
+        tool_failures=$((tool_failures + 1))
+      fi
     fi
       {
         (jq -r '.a[]? // empty' "$dnsx_jsonl" 2>/dev/null || true) | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || true
@@ -252,9 +272,9 @@ _run_port_and_service_scan() {
       naabu_timeout=180
       naabu_rate=15
       nmap_timeout=150
-      nmap_total_timeout=1800
+      nmap_total_timeout=600
       naabu_mode_args=(-tp 100)
-      nmap_mode_args=(-sV --version-intensity 2 --host-timeout 2m)
+      nmap_mode_args=(-sV --version-intensity 0 --max-retries 1 --host-timeout 45s --stats-every 10s)
       ;;
     standard)
       naabu_timeout=360
@@ -262,7 +282,7 @@ _run_port_and_service_scan() {
       nmap_timeout=270
       nmap_total_timeout=7200
       naabu_mode_args=(-tp 1000)
-      nmap_mode_args=(-sV --version-intensity 5 --host-timeout 4m)
+      nmap_mode_args=(-sV --version-intensity 5 --host-timeout 4m --stats-every 10s)
       ;;
     deep)
       naabu_timeout=720
@@ -270,7 +290,7 @@ _run_port_and_service_scan() {
       nmap_timeout=510
       nmap_total_timeout=14400
       naabu_mode_args=(-tp full)
-      nmap_mode_args=(-sV -sC --version-intensity 7 --host-timeout 8m)
+      nmap_mode_args=(-sV -sC --version-intensity 7 --host-timeout 8m --stats-every 10s)
       ;;
   esac
 
@@ -280,9 +300,18 @@ _run_port_and_service_scan() {
 
   local naabu_ok=1
   local nb_rc=0
+  local naabu_progress="${scans_logs}/naabu_progress.log"
+  local naabu_errors="${scans_logs}/naabu_errors.log"
+  local naabu_metrics_port=63636
+  local naabu_probe_count=0
+  : > "$naabu_progress"
+  : > "$naabu_errors"
   kartoos_ui_tool_start "naabu"
-  KARTOOS_TOOL_TIMEOUT="$naabu_timeout" kartoos_run_tool naabu -l "$scan_targets" "${naabu_mode_args[@]}" -s c -duc -nc -silent -no-stdin \
-    -timeout 2s -retries 1 -rate "$naabu_rate" -o "$naabu_ports" >/dev/null 2>&1 || nb_rc=$?
+  KARTOOS_ACTIVE_TOOL=naabu KARTOOS_TOOL_TIMEOUT="$naabu_timeout" KARTOOS_PROGRESS_DETAIL_FILE="$naabu_progress" \
+  kartoos_run_tool python3 "${SCRIPT_DIR}/lib/naabu_monitor.py" "$naabu_progress" \
+    "http://127.0.0.1:${naabu_metrics_port}/metrics" 5 -- \
+    naabu -l "$scan_targets" "${naabu_mode_args[@]}" -s c -duc -nc -silent -mp "$naabu_metrics_port" -no-stdin \
+    -timeout 2s -retries 1 -rate "$naabu_rate" -o "$naabu_ports" 2>"$naabu_errors" || nb_rc=$?
   if kartoos_tool_was_interrupted "$nb_rc"; then
     naabu_ok=0
     : > "$naabu_ports"
@@ -292,8 +321,16 @@ _run_port_and_service_scan() {
       sort -u -o "$naabu_ports" "$naabu_ports"
       open_port_count="$(wc -l < "$naabu_ports" | tr -d '[:space:]')"
     fi
+    naabu_probe_count="$(sed -nE 's/.*Probes:[[:space:]]*([0-9]+)\/.*/\1/p' "$naabu_progress" | tail -n 1 | tr -d '[:space:]')"
+    [[ "$naabu_probe_count" =~ ^[0-9]+$ ]] || naabu_probe_count=0
     if kartoos_tool_was_timed_out "$nb_rc"; then
-      tool_failures=$((tool_failures + 1))
+      # Quick scans have a hard budget. If the scanner made measured progress,
+      # keep its partial result without marking the whole stage as broken.
+      if (( naabu_probe_count == 0 )); then
+        tool_failures=$((tool_failures + 1))
+      else
+        kartoos_log "naabu" "quick scan cap reached after ${naabu_probe_count} probes; retaining ${open_port_count} open-port result(s)"
+      fi
       kartoos_ui_tool_timeout "naabu" "partial: ${open_port_count} open"
     else
       kartoos_ui_tool_done "naabu" "${open_port_count} open"
@@ -313,12 +350,16 @@ _run_port_and_service_scan() {
   local nmap_failed=0
   local nmap_timed_out=0
   local nmap_rc=0
+  local nmap_progress="${scans_logs}/nmap_progress.log"
+  : > "$nmap_progress"
+  local nmap_started_at="$SECONDS"
   local -a nmap_xml_files=()
   kartoos_ui_tool_start "nmap"
 
   if [[ "$naabu_ok" -eq 1 && -s "$naabu_ports" ]]; then
     local host_port_groups="${stage_tmp}/host_ports.tsv"
-    local nmap_started_at="$SECONDS"
+    local nmap_hosts_total=0
+    local nmap_hosts_done=0
     awk '
       /:/ {
         line = $0
@@ -340,11 +381,35 @@ _run_port_and_service_scan() {
         }
       }
     ' "$naabu_ports" > "$host_port_groups"
+    nmap_hosts_total="$(wc -l < "$host_port_groups" | tr -d '[:space:]')"
+
+    local host_ports_sorted="${stage_tmp}/host_ports_sorted.tsv"
+    local nmap_batches="${stage_tmp}/nmap_batches.tsv"
+    : > "$host_ports_sorted"
+    while IFS=$'\t' read -r scan_host raw_ports; do
+      [[ -n "$scan_host" && -n "$raw_ports" ]] || continue
+      local normalized_ports
+      normalized_ports="$(printf '%s\n' "$raw_ports" | tr ',' '\n' | sort -nu | paste -sd, -)"
+      local address_family=4
+      [[ "$scan_host" == *:* ]] && address_family=6
+      printf '%s\t%s\t%s\n' "$address_family" "$normalized_ports" "$scan_host" >> "$host_ports_sorted"
+    done < "$host_port_groups"
+    sort -t $'\t' -k1,1n -k2,2 -k3,3 -o "$host_ports_sorted" "$host_ports_sorted"
+    awk -F '\t' '
+      NR == 1 { family = $1; ports = $2; hosts = $3; count = 1; next }
+      $1 == family && $2 == ports { hosts = hosts " " $3; count++; next }
+      { print family "\t" ports "\t" hosts "\t" count; family = $1; ports = $2; hosts = $3; count = 1 }
+      END { if (NR > 0) print family "\t" ports "\t" hosts "\t" count }
+    ' "$host_ports_sorted" > "$nmap_batches"
+    local nmap_batches_total
+    nmap_batches_total="$(wc -l < "$nmap_batches" | tr -d '[:space:]')"
+    local -a nmap_hostgroup_args=(--max-hostgroup 4)
+    [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]] && nmap_hostgroup_args=(--max-hostgroup 2)
 
     local idx=0
-    while IFS=$'\t' read -r scan_host raw_ports; do
+    while IFS=$'\t' read -r address_family dedup_ports batch_hosts batch_host_count; do
       [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && break
-      [[ -z "$scan_host" || -z "$raw_ports" ]] && continue
+      [[ -z "$dedup_ports" || -z "$batch_hosts" ]] && continue
       local nmap_remaining=$(( nmap_total_timeout - (SECONDS - nmap_started_at) ))
       if (( nmap_remaining <= 0 )); then
         nmap_timed_out=1
@@ -355,15 +420,22 @@ _run_port_and_service_scan() {
       local nmap_current_timeout="$nmap_timeout"
       (( nmap_remaining < nmap_current_timeout )) && nmap_current_timeout="$nmap_remaining"
       idx=$((idx + 1))
-      local dedup_ports
-      dedup_ports="$(printf '%s\n' "$raw_ports" | tr ',' '\n' | sort -nu | paste -sd, -)"
+      local -a nmap_group_targets=()
+      read -r -a nmap_group_targets <<< "$batch_hosts"
+      local batch_port_count
+      batch_port_count="$(awk -F, 'NF { print NF; exit }' <<< "$dedup_ports")"
       local nmap_xml_file="${scans_logs}/nmap_${idx}.xml"
       local -a ip6_arg=()
-      if [[ "$scan_host" == *:* ]]; then
-        ip6_arg=(-6)
-      fi
+      [[ "$address_family" -eq 6 ]] && ip6_arg=(-6)
+      printf 'Hosts: %s/%s | batch %s/%s, %s host(s), %s port(s)\n' \
+        "$nmap_hosts_done" "$nmap_hosts_total" "$idx" "$nmap_batches_total" "$batch_host_count" \
+        "$batch_port_count" \
+        >> "$nmap_progress"
+      kartoos_ui_tool_heartbeat "nmap" "$((SECONDS - nmap_started_at))" "$nmap_total_timeout" "$nmap_progress"
       local per_rc=0
-      _kartoos_run_controlled timeout -k 3 "$nmap_current_timeout" nmap -Pn -n --open "${ip6_arg[@]}" "${nmap_mode_args[@]}" -p "$dedup_ports" "$scan_host" -oN - -oX "$nmap_xml_file" >> "$nmap_raw" 2>/dev/null || per_rc=$?
+      KARTOOS_PROGRESS_DETAIL_FILE="$nmap_progress" \
+      _kartoos_run_controlled timeout -k 3 "$nmap_current_timeout" nmap -Pn -n --open "${ip6_arg[@]}" "${nmap_hostgroup_args[@]}" "${nmap_mode_args[@]}" \
+        -p "$dedup_ports" "${nmap_group_targets[@]}" -oN - -oX "$nmap_xml_file" >> "$nmap_raw" 2>>"$nmap_progress" || per_rc=$?
       if kartoos_tool_was_interrupted "$per_rc"; then
         nmap_rc=130
         [[ -s "$nmap_xml_file" ]] && nmap_xml_files+=("$nmap_xml_file")
@@ -378,14 +450,29 @@ _run_port_and_service_scan() {
       else
         nmap_failed=1
       fi
-    done < "$host_port_groups"
+      nmap_hosts_done=$((nmap_hosts_done + batch_host_count))
+      printf 'Hosts: %s/%s finished | batch %s/%s\n' \
+        "$nmap_hosts_done" "$nmap_hosts_total" "$idx" "$nmap_batches_total" >> "$nmap_progress"
+      kartoos_ui_tool_heartbeat "nmap" "$((SECONDS - nmap_started_at))" "$nmap_total_timeout" "$nmap_progress"
+    done < "$nmap_batches"
   else
     local nmap_fallback_xml="${scans_logs}/nmap_fallback.xml"
     local fallback_timeout
-    fallback_timeout=$(( nmap_timeout * $(wc -l < "$scan_targets" | tr -d '[:space:]') ))
+    local fallback_target_count
+    fallback_target_count="$(wc -l < "$scan_targets" | tr -d '[:space:]')"
+    fallback_timeout=$(( nmap_timeout * fallback_target_count ))
     (( fallback_timeout > 0 )) || fallback_timeout="$nmap_timeout"
     (( fallback_timeout <= nmap_total_timeout )) || fallback_timeout="$nmap_total_timeout"
-    _kartoos_run_controlled timeout -k 3 "$fallback_timeout" nmap -Pn -n --open --top-ports 100 "${nmap_mode_args[@]}" -iL "$scan_targets" -oN "$nmap_raw" -oX "$nmap_fallback_xml" >/dev/null 2>&1 || nmap_rc=$?
+    printf 'Targets: 0/%s | fallback top-100 scan\n' "$fallback_target_count" > "$nmap_progress"
+    kartoos_ui_tool_heartbeat "nmap" "$((SECONDS - nmap_started_at))" "$fallback_timeout" "$nmap_progress"
+    KARTOOS_TOOL_TIMEOUT="$fallback_timeout" KARTOOS_PROGRESS_DETAIL_FILE="$nmap_progress" \
+    _kartoos_run_controlled timeout -k 3 "$fallback_timeout" nmap -Pn -n --open --top-ports 100 "${nmap_mode_args[@]}" -iL "$scan_targets" -oN "$nmap_raw" -oX "$nmap_fallback_xml" >/dev/null 2>>"$nmap_progress" || nmap_rc=$?
+    if kartoos_tool_was_timed_out "$nmap_rc"; then
+      printf 'Targets: scan hit its %ss time cap; partial XML retained\n' "$fallback_timeout" >> "$nmap_progress"
+    else
+      printf 'Targets: fallback scan finished\n' >> "$nmap_progress"
+    fi
+    kartoos_ui_tool_heartbeat "nmap" "$((SECONDS - nmap_started_at))" "$fallback_timeout" "$nmap_progress"
     if [[ -s "$nmap_fallback_xml" ]]; then
       nmap_xml_files+=("$nmap_fallback_xml")
     fi
@@ -405,7 +492,13 @@ _run_port_and_service_scan() {
   if kartoos_tool_was_interrupted "$nmap_rc"; then
     kartoos_ui_tool_skip "nmap" "Ctrl+C"
   elif [[ "$nmap_timed_out" -eq 1 ]]; then
-    tool_failures=$((tool_failures + 1))
+    local nmap_made_progress=0
+    if (( service_count > 0 )) || grep -aEq 'Hosts:[[:space:]]*[1-9][0-9]*/[0-9]+ finished' "$nmap_progress" 2>/dev/null; then
+      nmap_made_progress=1
+    fi
+    if (( nmap_made_progress == 0 )); then
+      tool_failures=$((tool_failures + 1))
+    fi
     kartoos_ui_tool_timeout "nmap" "partial: ${service_count} services"
   elif [[ "$nmap_failed" -eq 1 ]]; then
     tool_failures=$((tool_failures + 1))

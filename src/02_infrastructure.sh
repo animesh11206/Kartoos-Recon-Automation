@@ -47,6 +47,10 @@ record_count=0
 cloud_timeout=300
 dnsx_threads=40
 dnsx_rate=40
+dnsx_map_timeout=240
+dnsx_retry_count=2
+dnsx_query_timeout=3s
+dnsx_zone_timeout=60
 case "$KARTOOS_MODE" in
   quick)    cloud_timeout=180; dnsx_threads=10; dnsx_rate=25 ;;
   standard) cloud_timeout=300; dnsx_threads=15; dnsx_rate=50 ;;
@@ -56,7 +60,12 @@ esac
 if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   cloud_timeout=180
   dnsx_threads=3
-  dnsx_rate=8
+  dnsx_rate=4
+  dnsx_map_timeout=1200
+  dnsx_retry_count=1
+  dnsx_query_timeout=2s
+  dnsx_zone_timeout=30
+  dnsx_threads=5
 fi
 
 stage_tmp="$(mktemp -d)"
@@ -71,30 +80,49 @@ _cleanup_02_infrastructure() {
 trap _cleanup_02_infrastructure EXIT
 
 _run_ip_mapping() {
+  local discovery_dns_json="${sub_dir}/logs/dnsx_alive.jsonl"
+  local reused_discovery=0
   local dns_input=""
-  if [[ -s "$dns_alive_file" ]]; then
-    dns_input="$dns_alive_file"
-  elif [[ -s "$all_subs_file" ]]; then
-    dns_input="$all_subs_file"
-  else
-    dns_input="${stage_tmp}/fallback_host.txt"
-    printf '%s\n' "$target" > "$dns_input"
-  fi
-
   local dx_rc=0
   local zone_rc=0
   local zone_jsonl="${stage_tmp}/dnsx_zone.jsonl"
   local zone_errors="${stage_tmp}/dnsx_zone_errors.log"
+  local dnsx_progress="${stage_tmp}/dnsx_mapping_progress.log"
+  : > "$dnsx_progress"
   kartoos_ui_tool_start "dnsx"
-  KARTOOS_TOOL_TIMEOUT=240 kartoos_run_tool dnsx -l "$dns_input" -a -aaaa -cname -cdn -asn -resp -j \
-    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -duc -t "$dnsx_threads" -rl "$dnsx_rate" -o "$dnsx_jsonl" >/dev/null 2>&1 || dx_rc=$?
+  if [[ -s "$discovery_dns_json" ]]; then
+    if cp -f "$discovery_dns_json" "$dnsx_jsonl"; then
+      reused_discovery=1
+      kartoos_log "dnsx" "reused $(wc -l < "$dnsx_jsonl" | tr -d '[:space:]') discovery DNS answers for infrastructure mapping"
+    else
+      dx_rc=1
+    fi
+  else
+    if [[ -s "$dns_alive_file" ]]; then
+      dns_input="$dns_alive_file"
+    elif [[ -s "$all_subs_file" ]]; then
+      dns_input="$all_subs_file"
+    else
+      dns_input="${stage_tmp}/fallback_host.txt"
+      printf '%s\n' "$target" > "$dns_input"
+    fi
+    KARTOOS_TOOL_TIMEOUT="$dnsx_map_timeout" KARTOOS_PROGRESS_FILES="${dnsx_jsonl}|${dnsx_progress}" \
+    KARTOOS_PROGRESS_DETAIL_FILE="$dnsx_progress" \
+    KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool dnsx -l "$dns_input" -a -aaaa -cdn -asn -resp -j \
+      -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -silent -stats -nc -duc -t "$dnsx_threads" -rl "$dnsx_rate" \
+      -retry "$dnsx_retry_count" -timeout "$dnsx_query_timeout" -o "$dnsx_jsonl" >/dev/null 2>"$dnsx_progress" || dx_rc=$?
+    if [[ -s "$dnsx_progress" ]]; then
+      cp -f "$dnsx_progress" "${infra_logs}/dnsx_mapping_progress.log"
+    fi
+  fi
   if { [[ "$dx_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$dx_rc"; } && ! kartoos_tool_was_interrupted "$dx_rc"; then
     # Ask for zone-level mail, policy, and delegation records once at the apex
     # instead of multiplying these queries across every discovered hostname.
     local zone_targets="${stage_tmp}/dnsx_zone_target.txt"
     printf '%s\n' "$target" > "$zone_targets"
-    KARTOOS_TOOL_TIMEOUT=60 kartoos_run_tool dnsx -l "$zone_targets" -ns -mx -txt -srv -soa -caa -resp -j \
-      -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -silent -duc -t 2 -rl 5 -o "$zone_jsonl" >/dev/null 2>"$zone_errors" || zone_rc=$?
+    KARTOOS_TOOL_TIMEOUT="$dnsx_zone_timeout" kartoos_run_tool dnsx -l "$zone_targets" -ns -mx -txt -srv -soa -caa -resp -j \
+      -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -silent -stats -nc -duc -t 2 -rl 5 \
+      -retry "$dnsx_retry_count" -timeout "$dnsx_query_timeout" -o "$zone_jsonl" >/dev/null 2>"$zone_errors" || zone_rc=$?
     if [[ -s "$zone_jsonl" ]]; then
       cat "$zone_jsonl" >> "$dnsx_jsonl"
     fi
@@ -209,7 +237,9 @@ PY
       ip_count="$(wc -l < "$ips_file" | tr -d '[:space:]')"
     fi
     if kartoos_tool_was_timed_out "$dx_rc" || kartoos_tool_was_timed_out "$zone_rc"; then
-      tool_failures=$((tool_failures + 1))
+      if (( mapped_count == 0 && ip_count == 0 && record_count == 0 )); then
+        tool_failures=$((tool_failures + 1))
+      fi
       kartoos_ui_tool_timeout "dnsx" "partial: ${mapped_count} mapped, ${ip_count} ips, ${record_count} records"
     elif kartoos_tool_was_interrupted "$zone_rc"; then
       kartoos_ui_tool_skip "dnsx" "Ctrl+C; address mapping kept"
@@ -218,7 +248,9 @@ PY
       kartoos_log "dnsx" "zone metadata lookup failed (exit ${zone_rc}); address mapping completed"
       kartoos_ui_tool_done "dnsx" "${mapped_count} mapped, ${ip_count} ips; zone records unavailable"
     else
-      kartoos_ui_tool_done "dnsx" "${mapped_count} mapped, ${ip_count} ips, ${record_count} records"
+      local dns_detail="${mapped_count} mapped, ${ip_count} ips, ${record_count} records"
+      (( reused_discovery )) && dns_detail+=" (reused discovery answers)"
+      kartoos_ui_tool_done "dnsx" "$dns_detail"
     fi
   else
     : > "$dnsx_jsonl"
@@ -264,7 +296,9 @@ _run_asnmap() {
       range_count="$(wc -l < "$asn_cidrs" | tr -d '[:space:]')"
     fi
     if kartoos_tool_was_timed_out "$asn_rc"; then
-      tool_failures=$((tool_failures + 1))
+      if (( range_count == 0 )); then
+        tool_failures=$((tool_failures + 1))
+      fi
       kartoos_ui_tool_timeout "asnmap" "partial: ${range_count} ranges"
     else
       kartoos_ui_tool_done "asnmap" "${range_count} ranges"
@@ -346,7 +380,9 @@ PY
       cloud_count="$(wc -l < "$cloud_assets" | tr -d '[:space:]')"
     fi
     if kartoos_tool_was_timed_out "$ce_rc"; then
-      tool_failures=$((tool_failures + 1))
+      if (( cloud_count == 0 )); then
+        tool_failures=$((tool_failures + 1))
+      fi
       kartoos_ui_tool_timeout "cloud_enum" "partial: ${cloud_count} assets"
     else
       kartoos_ui_tool_done "cloud_enum" "${cloud_count} assets"

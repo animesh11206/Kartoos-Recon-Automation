@@ -274,10 +274,21 @@ PY
 
   probed_count="$(wc -l < "$probe_targets" | tr -d '[:space:]')"
   local hx_rc=0
+  local sanitize_rc=0
+  local httpx_raw="${stage_tmp}/httpx_raw.jsonl"
+  local httpx_progress="${httpx_logs}/httpx_progress.log"
+  : > "$httpx_raw"
+  : > "$httpx_progress"
   kartoos_ui_tool_start "httpx"
-  KARTOOS_TOOL_TIMEOUT="$httpx_cmd_timeout" kartoos_run_tool httpx -l "$probe_targets" \
-    -sc -cl -ct -title -td -server -cdn -location -ip -cname -asn -rt -method -lc -wc -ob -j -silent -nc -duc -no-stdin \
-    -t "$httpx_threads" -rl "$httpx_rate_limit" -timeout "$httpx_req_timeout" -retries 1 -o "$httpx_jsonl" </dev/null >/dev/null 2>&1 || hx_rc=$?
+  KARTOOS_TOOL_TIMEOUT="$httpx_cmd_timeout" KARTOOS_PROGRESS_FILES="${httpx_raw}|${httpx_progress}" \
+  KARTOOS_PROGRESS_DETAIL_FILE="$httpx_progress" \
+  KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool httpx -l "$probe_targets" \
+    -sc -cl -ct -title -td -server -cdn -location -ip -cname -asn -rt -method -lc -wc -ob -j -silent -stats -si 10 -nc -duc -no-stdin \
+    -t "$httpx_threads" -rl "$httpx_rate_limit" -timeout "$httpx_req_timeout" -retries 1 -o "$httpx_raw" </dev/null >/dev/null 2>"$httpx_progress" || hx_rc=$?
+
+  if [[ -s "$httpx_raw" ]]; then
+    python3 "${SCRIPT_DIR}/lib/sanitize_jsonl.py" "$httpx_raw" "$httpx_jsonl" || sanitize_rc=$?
+  fi
 
   if [[ -s "$httpx_jsonl" ]]; then
     python3 - \
@@ -576,9 +587,21 @@ PY
 
   if kartoos_tool_was_interrupted "$hx_rc"; then
     kartoos_ui_tool_skip "httpx" "Ctrl+C"
+  elif [[ "$sanitize_rc" -ne 0 ]]; then
+    : > "$httpx_jsonl"
+    : > "$live_urls_file"
+    : > "$httpx_summary"
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "httpx" "could not safely sanitize JSONL; raw output discarded"
   elif [[ "$hx_rc" -eq 0 ]] || kartoos_tool_was_timed_out "$hx_rc"; then
     if kartoos_tool_was_timed_out "$hx_rc"; then
-      tool_failures=$((tool_failures + 1))
+      local httpx_made_progress=0
+      if [[ -s "$httpx_jsonl" ]] || grep -aEq 'Requests:[[:space:]]*[1-9][0-9]*|Hosts:[[:space:]]*[1-9][0-9]*/' "$httpx_progress" 2>/dev/null; then
+        httpx_made_progress=1
+      fi
+      if (( live_count == 0 && httpx_made_progress == 0 )); then
+        tool_failures=$((tool_failures + 1))
+      fi
       kartoos_ui_tool_timeout "httpx" "partial: ${live_count} live / ${probed_count} probed"
     else
       kartoos_ui_tool_done "httpx" "${live_count} live / ${probed_count} probed"

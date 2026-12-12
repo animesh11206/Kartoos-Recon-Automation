@@ -98,6 +98,7 @@ nuclei_rate_limit=20
 nuclei_req_timeout=10
 nuclei_retries=1
 nuclei_max_extra_urls=30
+nuclei_max_targets=0
 nikto_max_hosts=5
 nikto_maxtime=90
 nikto_req_timeout=8
@@ -113,6 +114,7 @@ case "$KARTOOS_MODE" in
     nuclei_req_timeout=8
     nuclei_retries=1
     nuclei_max_extra_urls=0
+    nuclei_max_targets=3
     ;;
   standard)
     nuclei_timeout=600
@@ -151,6 +153,7 @@ if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   nuclei_req_timeout=8
   nuclei_retries=0
   nuclei_max_extra_urls=5
+  [[ "$KARTOOS_MODE" == "quick" ]] && nuclei_max_targets=1
   nikto_max_hosts=2
   nikto_maxtime=45
   nikto_req_timeout=5
@@ -254,8 +257,13 @@ PY
     [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]] && fallback_httpx_timeout=600
     local fallback_httpx_rc=0
     kartoos_ui_tool_start "httpx-fallback"
-    KARTOOS_TOOL_TIMEOUT="$fallback_httpx_timeout" kartoos_run_tool httpx -l "$seed_hosts" -silent -nc -duc -no-stdin -t 5 -rl 5 -timeout 8 -retries 1 \
-      > "${stage_tmp}/fallback_httpx.txt" 2>/dev/null || fallback_httpx_rc=$?
+    local fallback_httpx_progress="${vuln_logs}/httpx_fallback_progress.log"
+    : > "$fallback_httpx_progress"
+    KARTOOS_TOOL_TIMEOUT="$fallback_httpx_timeout" \
+    KARTOOS_PROGRESS_FILES="${stage_tmp}/fallback_httpx.txt|${fallback_httpx_progress}" \
+    KARTOOS_PROGRESS_DETAIL_FILE="$fallback_httpx_progress" \
+    KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool httpx -l "$seed_hosts" -silent -stats -si 10 -nc -duc -no-stdin -t 5 -rl 5 -timeout 8 -retries 1 \
+      > "${stage_tmp}/fallback_httpx.txt" 2>"$fallback_httpx_progress" || fallback_httpx_rc=$?
     grep -E '^https?://' "${stage_tmp}/fallback_httpx.txt" 2>/dev/null | sed 's/[[:space:]]*$//; s#/$##' | awk '!seen[$0]++' > "$web_targets" || true
     local fallback_web_count=0
     fallback_web_count="$(wc -l < "$web_targets" | tr -d '[:space:]')"
@@ -290,6 +298,48 @@ PY
         | head -n "$nuclei_max_extra_urls" || true
     fi
   } | grep -E '^https?://' | sed 's/[[:space:]]*$//' | awk '!seen[$0]++' > "$nuclei_targets" || true
+
+  if (( nuclei_max_targets > 0 )) && [[ -s "$nuclei_targets" ]]; then
+    python3 - "$nuclei_targets" "$target" "$nuclei_max_targets" <<'PY'
+import os, re, sys, urllib.parse
+
+path, target, limit_s = sys.argv[1:4]
+target = target.rstrip(".").lower()
+limit = int(limit_s)
+rows = []
+seen = set()
+try:
+    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            url = line.strip()
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            try:
+                parsed = urllib.parse.urlsplit(url)
+                host = (parsed.hostname or "").rstrip(".").lower()
+            except ValueError:
+                continue
+            if not host:
+                continue
+            host_rank = 0 if host == target else (1 if host == "www." + target else 2)
+            route = (parsed.path or "/").lower()
+            route_rank = 0 if parsed.query or re.search(
+                r"/(?:api|auth|login|graphql|swagger|admin|actuator|search)(?:/|$)", route
+            ) else (1 if route == "/" else 2)
+            rows.append(((host_rank, route_rank, host, url), url))
+except OSError:
+    pass
+
+rows.sort(key=lambda row: row[0])
+temporary = path + ".tmp"
+with open(temporary, "w", encoding="utf-8") as out:
+    for _, url in rows[:limit]:
+        out.write(url + "\n")
+os.replace(temporary, path)
+PY
+    kartoos_log "nuclei" "quick profile capped targets to ${nuclei_max_targets} high-priority URLs"
+  fi
 
   # 3. Subdomain takeover candidates (all discovered subdomains, since dangling CNAMEs may not respond to HTTP)
   {
@@ -380,7 +430,9 @@ _run_nuclei() {
 
   init_kartoos_api_configs || true
   local tpl_root="/root/nuclei-templates"
-  local -a n_args=(-l "$nuclei_targets" -c "$nuclei_conc" -rl "$nuclei_rate_limit" -timeout "$nuclei_req_timeout" -retries "$nuclei_retries" -duc -no-stdin -nc -silent -or -ot -jle "$nuclei_jsonl")
+  local nuclei_progress="${vuln_logs}/nuclei_progress.log"
+  : > "$nuclei_progress"
+  local -a n_args=(-l "$nuclei_targets" -c "$nuclei_conc" -rl "$nuclei_rate_limit" -timeout "$nuclei_req_timeout" -retries "$nuclei_retries" -duc -no-stdin -nc -silent -stats -si 10 -or -ot -jle "$nuclei_jsonl")
   if [[ -n "${KARTOOS_NUCLEI_CONFIG:-}" && -f "${KARTOOS_NUCLEI_CONFIG}" ]]; then
     n_args=(-config "$KARTOOS_NUCLEI_CONFIG" "${n_args[@]}")
   fi
@@ -388,9 +440,9 @@ _run_nuclei() {
   case "$KARTOOS_MODE" in
     quick)
       if [[ -d "${tpl_root}/http" ]]; then
-        n_args+=(-t "${tpl_root}/http/exposures" -t "${tpl_root}/http/misconfiguration" -t "${tpl_root}/http/exposed-panels" -t "${tpl_root}/http/takeovers" -t "${tpl_root}/http/default-logins")
+        n_args+=(-t "${tpl_root}/http/exposures" -t "${tpl_root}/http/takeovers")
       fi
-      n_args+=(-s critical,high,medium -ni)
+      n_args+=(-s critical,high -ni)
       ;;
     standard)
       if [[ -d "${tpl_root}/http" ]]; then
@@ -408,7 +460,8 @@ _run_nuclei() {
 
   local n_rc=0
   kartoos_ui_tool_start "nuclei"
-  _kartoos_run_controlled timeout -k 3 "$nuclei_timeout" nuclei "${n_args[@]}" </dev/null >/dev/null 2>&1 || n_rc=$?
+  KARTOOS_PROGRESS_DETAIL_FILE="$nuclei_progress" \
+    _kartoos_run_controlled timeout -k 3 "$nuclei_timeout" nuclei "${n_args[@]}" </dev/null >/dev/null 2>"$nuclei_progress" || n_rc=$?
 
   if [[ -s "$nuclei_jsonl" ]]; then
     python3 - "$nuclei_jsonl" "$nuclei_findings" <<'PY'
@@ -480,7 +533,13 @@ PY
   if kartoos_tool_was_interrupted "$n_rc"; then
     kartoos_ui_tool_skip "nuclei" "Ctrl+C"
   elif kartoos_tool_was_timed_out "$n_rc"; then
-    tool_failures=$((tool_failures + 1))
+    local nuclei_made_progress=0
+    if [[ -s "$nuclei_jsonl" ]] || grep -aEq 'Requests:[[:space:]]*[1-9][0-9]*|Templates:[[:space:]]*[1-9][0-9]*' "$nuclei_progress" 2>/dev/null; then
+      nuclei_made_progress=1
+    fi
+    if (( nuclei_count == 0 && nuclei_made_progress == 0 )); then
+      tool_failures=$((tool_failures + 1))
+    fi
     kartoos_ui_tool_timeout "nuclei" "partial: ${nuclei_count} findings"
   elif [[ "$n_rc" -ne 0 ]] && ! kartoos_tool_was_timed_out "$n_rc" && [[ "$nuclei_count" -eq 0 ]]; then
     tool_failures=$((tool_failures + 1))

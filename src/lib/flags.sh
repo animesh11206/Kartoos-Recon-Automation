@@ -316,7 +316,7 @@ kartoos_ui_parallel_reset() {
 }
 
 _kartoos_ui_update_parallel_line() {
-  local color="$1" text="$2" idx row move_up tool
+  local color="$1" text="$2" finish="${3:-1}" idx row move_up tool
   tool="${text:6:18}"
   tool="${tool%% *}"
   [[ -t 1 && ${#KARTOOS_UI_PARALLEL_TOOLS[@]} -gt 0 ]] || return 1
@@ -325,14 +325,69 @@ _kartoos_ui_update_parallel_line() {
       row=$((idx + 1))
       move_up=$((KARTOOS_UI_PARALLEL_ROW_COUNT - row + 1))
       printf '\033[s\033[%dA\r\033[K%s%s%s\033[u' "$move_up" "$color" "$text" "$KARTOOS_CLR_RESET"
-      KARTOOS_UI_PARALLEL_FINISHED=$((KARTOOS_UI_PARALLEL_FINISHED + 1))
-      if (( KARTOOS_UI_PARALLEL_FINISHED >= KARTOOS_UI_PARALLEL_ROW_COUNT )); then
-        kartoos_ui_parallel_reset
+      if [[ "$finish" -eq 1 ]]; then
+        KARTOOS_UI_PARALLEL_FINISHED=$((KARTOOS_UI_PARALLEL_FINISHED + 1))
+        if (( KARTOOS_UI_PARALLEL_FINISHED >= KARTOOS_UI_PARALLEL_ROW_COUNT )); then
+          kartoos_ui_parallel_reset
+        fi
       fi
       return 0
     fi
   done
   return 1
+}
+
+kartoos_ui_tool_heartbeat() {
+  local tool="$1" elapsed_s="${2:-0}" limit_s="${3:-0}" mins secs elapsed limit_text=""
+  local progress_detail=""
+  [[ "$elapsed_s" =~ ^[0-9]+$ ]] || elapsed_s=0
+  [[ "$limit_s" =~ ^[0-9]+$ ]] || limit_s=0
+  mins=$((elapsed_s / 60))
+  secs=$((elapsed_s % 60))
+  elapsed="${mins}m$(printf '%02d' "$secs")s"
+  if (( limit_s > 0 )); then
+    limit_text=" / max $((limit_s / 60))m"
+  fi
+  if [[ -n "${4:-}" && -s "${4}" ]]; then
+    progress_detail="$(tail -n 1 -- "$4" 2>/dev/null | tr -d '\r' | sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g; s/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-100)"
+  fi
+  local detail="still running (${elapsed}${limit_text})"
+  [[ -n "$progress_detail" ]] && detail="${detail} | ${progress_detail}"
+  _kartoos_ui_event running "$tool" "$detail"
+  [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && return 0
+
+  local text
+  if [[ -n "$progress_detail" ]]; then
+    printf -v text '  [~] %-18s %s' "$tool" "$detail"
+  else
+    printf -v text '  [~] %-18s still running (%s%s)' "$tool" "$elapsed" "$limit_text"
+  fi
+  if [[ "${KARTOOS_PARALLEL_GROUP:-0}" -eq 1 && -t 1 ]]; then
+    _kartoos_ui_update_parallel_line "$KARTOOS_CLR_CYAN" "$text" 0 || true
+  elif [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
+    printf '\r\033[K%s%s%s' "$KARTOOS_CLR_CYAN" "$text" "$KARTOOS_CLR_RESET"
+  else
+    printf '%s%s%s\n' "$KARTOOS_CLR_CYAN" "$text" "$KARTOOS_CLR_RESET"
+  fi
+  _kartoos_append_log "$text"
+}
+
+kartoos_ui_tool_watchdog() {
+  local tool="$1" elapsed_s="${2:-0}" idle_s="${3:-0}"
+  local elapsed_m=$((elapsed_s / 60)) idle_m=$((idle_s / 60))
+  local detail="no file progress for ${idle_m}m; stopping command after ${elapsed_m}m"
+  _kartoos_ui_event timeout "$tool" "$detail"
+  [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && return 0
+  local text
+  printf -v text '  [~] %-18s no progress for %dm; stopping' "$tool" "$idle_m"
+  if [[ "${KARTOOS_PARALLEL_GROUP:-0}" -eq 1 && -t 1 ]]; then
+    _kartoos_ui_update_parallel_line "$KARTOOS_CLR_YELLOW" "$text" 0 || true
+  elif [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
+    printf '\r\033[K%s%s%s' "$KARTOOS_CLR_YELLOW" "$text" "$KARTOOS_CLR_RESET"
+  else
+    printf '%s%s%s\n' "$KARTOOS_CLR_YELLOW" "$text" "$KARTOOS_CLR_RESET"
+  fi
+  _kartoos_append_log "$text"
 }
 
 _kartoos_ui_tool_elapsed() {
@@ -496,7 +551,7 @@ kartoos_wait_parallel_jobs() {
   (( ${#pids[@]} > 0 )) || return 0
   KARTOOS_CENTRAL_PAUSE=1
   export KARTOOS_CENTRAL_PAUSE
-  if [[ -r /dev/tty ]] && command -v stty >/dev/null 2>&1; then
+  if _kartoos_has_control_tty && command -v stty >/dev/null 2>&1; then
     tty_state="$(stty -g </dev/tty 2>/dev/null || true)"
     if [[ -n "$tty_state" ]]; then
       KARTOOS_PAUSE_TTY_STATE="$tty_state"
@@ -510,7 +565,7 @@ kartoos_wait_parallel_jobs() {
     done
     (( active )) || break
 
-    if [[ -r /dev/tty ]]; then
+    if _kartoos_has_control_tty; then
       keypress=""
       IFS= read -r -s -n 1 -t 0.1 keypress </dev/tty || true
       if [[ "$keypress" == $'\x10' ]]; then

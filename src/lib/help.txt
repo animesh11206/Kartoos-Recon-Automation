@@ -24,6 +24,8 @@ Profiles:
   Standard is the default. --quick and --deep cannot be combined.
   Profiles share complete, purpose-built wordlists; limits apply to targets,
   request rates, and elapsed run time rather than taking the first N words.
+  Quick Nuclei checks high/critical exposures and takeovers on 3 priority URLs
+  (1 with --low-bandwidth) to keep its request budget useful.
   --low-bandwidth can be combined with any profile.
 
 Wordlists:
@@ -33,6 +35,8 @@ Wordlists:
   API routes                      Assetnote Kiterunner routes-small
   Each profile uses the whole bundled list; elapsed-time caps can still leave
   partial results. The wordlists are included in the image build context.
+  Kiterunner uses its default phased scan over the complete routes-small file;
+  forced full-scan mode can expand work to hundreds of thousands of requests.
 
 Output:
   <output>/<target>/<UTC timestamp>/
@@ -51,7 +55,16 @@ Controls (interactive terminal):
 Command time limits:
   Each external tool has a maximum run time. A timed-out command and its child
   processes are stopped, partial results are kept, and later stages continue.
-  The run exits with an error status if any tool times out or fails.
+  Long commands show elapsed time in the live status row. Commands that stream
+  result files are stopped after 5 minutes without file progress (Amass and
+  stats-enabled DNS, HTTP, and crawl steps use shorter profile limits). Finding-only scans
+  and brute-force jobs use fixed time limits and do not use idle-output detection.
+  When available, processed-host/request counts appear in the live status row.
+  Tools without a profile-specific cap have a 15-minute maximum by default.
+  A command with useful output or measured progress at its wall-clock cap keeps
+  its partial results and is shown as timed out. A cap without output or
+  measurable work is reported as a stage error. Brute-force jobs use wall caps
+  and progress reporting, not idle-output termination.
 
 Examples:
   ./kartoos example.com --quick --no-portscan

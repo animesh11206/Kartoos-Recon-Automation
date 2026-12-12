@@ -124,6 +124,11 @@ for entry in "${stages[@]}"; do
   fi
 done
 
+# Keep the published run tree focused on artifacts with content. Empty output
+# files are only useful as internal stage markers, and the pipeline has
+# finished consuming those by this point.
+find "$KARTOOS_RUN_DIR" -type f -empty -delete 2>/dev/null || true
+
 printf '\n'
 if (( aborted )); then
   kartoos_ui_module_fail "pipeline"

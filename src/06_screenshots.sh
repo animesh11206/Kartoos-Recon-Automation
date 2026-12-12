@@ -173,15 +173,21 @@ PY
       seed_httpx_rate=5
     fi
     local seed_httpx_rc=0
+    local httpx_seed_progress="${shots_logs}/httpx_seed_progress.log"
+    : > "$httpx_seed_progress"
     kartoos_ui_tool_start "httpx-seed"
-    KARTOOS_TOOL_TIMEOUT="$seed_timeout" kartoos_run_tool httpx -l "$seed_hosts" -silent -nc -duc -no-stdin -t 5 -rl "$seed_httpx_rate" -timeout 8 -retries 1 \
-      >> "$shot_targets" 2>/dev/null || seed_httpx_rc=$?
+    KARTOOS_TOOL_TIMEOUT="$seed_timeout" KARTOOS_PROGRESS_FILES="${shot_targets}|${httpx_seed_progress}" \
+    KARTOOS_PROGRESS_DETAIL_FILE="$httpx_seed_progress" \
+    KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool httpx -l "$seed_hosts" -silent -stats -si 10 -nc -duc -no-stdin -t 5 -rl "$seed_httpx_rate" -timeout 8 -retries 1 \
+      >> "$shot_targets" 2>"$httpx_seed_progress" || seed_httpx_rc=$?
     if kartoos_tool_was_interrupted "$seed_httpx_rc"; then
       kartoos_ui_tool_skip "httpx-seed" "Ctrl+C"
     elif kartoos_tool_was_timed_out "$seed_httpx_rc"; then
       local seed_live_count=0
       seed_live_count="$(grep -Ec '^https?://' "$shot_targets" 2>/dev/null || true)"
-      tool_failures=$((tool_failures + 1))
+      if (( seed_live_count == 0 )); then
+        tool_failures=$((tool_failures + 1))
+      fi
       kartoos_ui_tool_timeout "httpx-seed" "partial: ${seed_live_count} live"
     elif [[ "$seed_httpx_rc" -ne 0 ]]; then
       local seed_live_count=0
@@ -244,6 +250,8 @@ PY
   fi
 
   local gw_stage_imgs="${stage_tmp}/gw_imgs"
+  local gw_raw_jsonl="${stage_tmp}/gowitness_raw.jsonl"
+  local gw_sanitize_rc=0
   mkdir -p "$gw_stage_imgs"
 
   kartoos_ui_tool_start "gowitness"
@@ -253,10 +261,14 @@ PY
     -s "$gw_stage_imgs" \
     --screenshot-format png \
     --no-http --no-https \
-    --write-jsonl --write-jsonl-file "$gw_jsonl" \
+    --write-jsonl --write-jsonl-file "$gw_raw_jsonl" \
     --skip-html --skip-network-logs \
     -t "$gw_threads" -T "$gw_page_timeout" --delay "$gw_delay" \
     -q --no-log-color </dev/null >/dev/null 2>&1 || gw_rc=$?
+
+  if [[ -s "$gw_raw_jsonl" ]]; then
+    python3 "${SCRIPT_DIR}/lib/sanitize_jsonl.py" "$gw_raw_jsonl" "$gw_jsonl" || gw_sanitize_rc=$?
+  fi
 
   if [[ -s "$gw_jsonl" ]]; then
     python3 - "$gw_jsonl" "$screenshots_summary" "$shots_hosts" "$gw_stage_imgs" <<'PY'
@@ -331,8 +343,14 @@ PY
 
   if kartoos_tool_was_interrupted "$gw_rc"; then
     kartoos_ui_tool_skip "gowitness" "Ctrl+C"
-  elif kartoos_tool_was_timed_out "$gw_rc"; then
+  elif [[ "$gw_sanitize_rc" -ne 0 ]]; then
+    rm -f -- "$gw_raw_jsonl" "$gw_jsonl"
     tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "gowitness" "could not safely sanitize JSONL; raw output discarded"
+  elif kartoos_tool_was_timed_out "$gw_rc"; then
+    if (( shot_count == 0 )); then
+      tool_failures=$((tool_failures + 1))
+    fi
     kartoos_ui_tool_timeout "gowitness" "partial: ${shot_count} captured"
   elif [[ "$gw_rc" -ne 0 ]]; then
     tool_failures=$((tool_failures + 1))

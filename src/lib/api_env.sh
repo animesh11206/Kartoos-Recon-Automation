@@ -334,6 +334,10 @@ kartoos_api_status() {
 
 KARTOOS_PAUSE_TTY_STATE=""
 
+_kartoos_has_control_tty() {
+  { [[ -t 0 ]] || [[ -t 1 ]] || [[ -t 2 ]]; } && [[ -r /dev/tty ]] && [[ -w /dev/tty ]]
+}
+
 _kartoos_restore_pause_tty() {
   if [[ -n "${KARTOOS_PAUSE_TTY_STATE:-}" && -r /dev/tty ]]; then
     stty "${KARTOOS_PAUSE_TTY_STATE}" </dev/tty 2>/dev/null || true
@@ -361,8 +365,134 @@ _kartoos_stop_controlled_child() {
   wait "${child_pid}" 2>/dev/null || true
 }
 
+_kartoos_progress_snapshot() {
+  local path
+  [[ -n "${KARTOOS_PROGRESS_FILES:-}" ]] || return 0
+  while IFS= read -r path; do
+    [[ -n "$path" ]] || continue
+    if [[ -e "$path" ]]; then
+      stat -Lc '%n:%s:%Y' -- "$path" 2>/dev/null || true
+    else
+      printf '%s:missing\n' "$path"
+    fi
+  done <<< "${KARTOOS_PROGRESS_FILES//$'|'/$'\n'}"
+}
+
+_kartoos_controlled_tick() {
+  local child_pid="$1" started_at="$2" heartbeat_at="$3" check_at="$4"
+  local snapshot="$5" last_progress_at="$6"
+  local now="$SECONDS" new_snapshot="" idle_limit="${KARTOOS_STALL_TIMEOUT:-0}"
+  local tool="${KARTOOS_ACTIVE_TOOL:-command}" elapsed="$((SECONDS - started_at))"
+
+  if [[ "$idle_limit" =~ ^[0-9]+$ ]] && (( idle_limit > 0 && SECONDS >= check_at )); then
+    new_snapshot="$(_kartoos_progress_snapshot)"
+    if [[ "$new_snapshot" != "$snapshot" ]]; then
+      snapshot="$new_snapshot"
+      last_progress_at="$SECONDS"
+    elif (( SECONDS - last_progress_at >= idle_limit )); then
+      local idle_for=$((SECONDS - last_progress_at))
+      if [[ -n "${KARTOOS_STALL_MARKER:-}" ]]; then
+        printf '%s\n' "$idle_for" > "$KARTOOS_STALL_MARKER" 2>/dev/null || true
+      fi
+      _kartoos_append_log "[watchdog] ${tool} made no file progress for ${idle_for}s; stopping it and keeping available partial output"
+      kartoos_ui_tool_watchdog "$tool" "$elapsed" "$idle_for"
+      _kartoos_stop_controlled_child "$child_pid"
+      return 124
+    fi
+    check_at=$((SECONDS + 5))
+  fi
+
+  if (( SECONDS >= heartbeat_at )); then
+    kartoos_ui_tool_heartbeat "$tool" "$elapsed" "${KARTOOS_TOOL_TIMEOUT:-0}" "${KARTOOS_PROGRESS_DETAIL_FILE:-}"
+    heartbeat_at=$((SECONDS + 60))
+  fi
+
+  KARTOOS_WATCH_SNAPSHOT="$snapshot"
+  KARTOOS_WATCH_LAST_PROGRESS="$last_progress_at"
+  KARTOOS_WATCH_HEARTBEAT_AT="$heartbeat_at"
+  KARTOOS_WATCH_CHECK_AT="$check_at"
+  return 0
+}
+
 _kartoos_run_controlled_inner() {
-  local tty_state="" child_pid="" key="" rc=0 paused=0
+  local tty_state="" child_pid="" key="" rc=0 paused=0 tty_interactive=0
+  local command_started_at=0 heartbeat_at=0 check_at=0 last_progress_at=0 snapshot=""
+  local stall_was_configured=0 progress_file="" fd=0 index=0 arg="" output_path="" tool_name=""
+  local KARTOOS_TOOL_TIMEOUT="${KARTOOS_TOOL_TIMEOUT:-0}"
+  local -a watch_args=("$@")
+  local -a watched_files=()
+  [[ -n "${KARTOOS_STALL_TIMEOUT+x}" ]] && stall_was_configured=1
+  local KARTOOS_PROGRESS_FILES="${KARTOOS_PROGRESS_FILES:-}"
+  local KARTOOS_STALL_TIMEOUT="${KARTOOS_STALL_TIMEOUT:-0}"
+
+  # Direct callers often wrap a command with GNU timeout rather than
+  # kartoos_run_tool. Derive the UI's maximum from that actual wrapper so a
+  # previous command's timeout value cannot leak into this command's row.
+  if [[ "${watch_args[0]:-}" == "timeout" ]]; then
+    local timeout_duration="" skip_timeout_option=0
+    for arg in "${watch_args[@]:1}"; do
+      if (( skip_timeout_option )); then
+        skip_timeout_option=0
+        continue
+      fi
+      case "$arg" in
+        -k|--kill-after|-s|--signal|-p|--preserve-status) skip_timeout_option=1 ;;
+        --kill-after=*|--signal=*|-v|--verbose|-f|--foreground) ;;
+        -*) ;;
+        *) timeout_duration="$arg"; break ;;
+      esac
+    done
+    if [[ "$timeout_duration" =~ ^[0-9]+$ ]]; then
+      KARTOOS_TOOL_TIMEOUT="$timeout_duration"
+    fi
+  fi
+
+  # Automatically watch regular output files for commands that stream useful
+  # results. Finding-only scanners and wordlist/brute-force jobs are excluded:
+  # an empty result file is valid for those tools, and their wall-clock caps
+  # remain the safety limit.
+  if (( ! stall_was_configured )); then
+    case "${KARTOOS_ACTIVE_TOOL:-}" in
+      *brute*|alterx+dnsx|ffuf*|x8|kr) tool_name="excluded" ;;
+      *)
+        for arg in "${watch_args[@]}"; do
+          case "${arg##*/}" in
+            dnsx|shuffledns|ffuf|gobuster|feroxbuster|dirsearch|wfuzz|nuclei|naabu|masscan|nmap|gowitness|gitleaks|trufflehog|cloud_enum)
+              tool_name="excluded"
+              break
+              ;;
+          esac
+          if [[ -n "$tool_name" ]]; then break; fi
+        done
+        ;;
+    esac
+    if [[ "$tool_name" != "excluded" ]]; then
+      # The command may write progress to a redirected stream or to a named
+      # output option. /proc fd paths are dereferenced by the snapshot helper.
+      for fd in 1 2; do
+        progress_file="/proc/${BASHPID}/fd/${fd}"
+        [[ -f "$progress_file" ]] && watched_files+=("$progress_file")
+      done
+      for ((index = 0; index < ${#watch_args[@]}; index++)); do
+        case "${watch_args[index]}" in
+          -o|--output|-output|--output-file)
+            output_path="${watch_args[index+1]:-}"
+            [[ -n "$output_path" && "$output_path" != -* ]] && watched_files+=("$output_path")
+            ;;
+        esac
+      done
+      for progress_file in "${watched_files[@]}"; do
+        case "|${KARTOOS_PROGRESS_FILES}|" in
+          *"|${progress_file}|"*) ;;
+          *) KARTOOS_PROGRESS_FILES="${KARTOOS_PROGRESS_FILES:+${KARTOOS_PROGRESS_FILES}|}${progress_file}" ;;
+        esac
+      done
+      if (( ${#watched_files[@]} > 0 )); then
+        KARTOOS_STALL_TIMEOUT="${KARTOOS_DEFAULT_STALL_TIMEOUT:-300}"
+      fi
+    fi
+  fi
+  export KARTOOS_PROGRESS_FILES KARTOOS_STALL_TIMEOUT
 
   # For a concurrent command group, the parent owns the keyboard. Child
   # commands watch a shared pause marker instead of racing to read /dev/tty.
@@ -379,6 +509,11 @@ _kartoos_run_controlled_inner() {
       fi
       "$@" &
       child_pid=$!
+      command_started_at="$SECONDS"
+      heartbeat_at=$((SECONDS + 60))
+      check_at=$((SECONDS + 5))
+      last_progress_at="$SECONDS"
+      snapshot="$(_kartoos_progress_snapshot)"
       paused=0
       while kill -0 "$child_pid" 2>/dev/null; do
         if [[ -f "${KARTOOS_CTRL_DIR}/abort" || -f "${KARTOOS_CTRL_DIR}/skip-current" || "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]]; then
@@ -394,6 +529,14 @@ _kartoos_run_controlled_inner() {
           done
           break
         fi
+        if _kartoos_controlled_tick "$child_pid" "$command_started_at" "$heartbeat_at" "$check_at" "$snapshot" "$last_progress_at"; then
+          snapshot="$KARTOOS_WATCH_SNAPSHOT"
+          last_progress_at="$KARTOOS_WATCH_LAST_PROGRESS"
+          heartbeat_at="$KARTOOS_WATCH_HEARTBEAT_AT"
+          check_at="$KARTOOS_WATCH_CHECK_AT"
+        else
+          return 124
+        fi
         sleep 0.1
       done
       (( paused )) && continue
@@ -402,29 +545,36 @@ _kartoos_run_controlled_inner() {
     done
   fi
 
-  if [[ ! -r /dev/tty ]] || ! command -v stty >/dev/null 2>&1; then
-    "$@"
-    return $?
+  # /dev/tty can exist in a container even when there is no controlling
+  # terminal. Check the inherited descriptors first to avoid noisy open
+  # failures in Docker and other non-interactive runners.
+  if _kartoos_has_control_tty && command -v stty >/dev/null 2>&1; then
+    tty_state="$(stty -g </dev/tty 2>/dev/null || true)"
+    if [[ -n "$tty_state" ]] && stty -echo -icanon min 0 time 1 </dev/tty 2>/dev/null; then
+      KARTOOS_PAUSE_TTY_STATE="$tty_state"
+      tty_interactive=1
+    fi
   fi
-
-  tty_state="$(stty -g </dev/tty 2>/dev/null)" || {
-    "$@"
-    return $?
-  }
-  KARTOOS_PAUSE_TTY_STATE="$tty_state"
-  stty -echo -icanon min 0 time 1 </dev/tty 2>/dev/null || {
-    KARTOOS_PAUSE_TTY_STATE=""
-    "$@"
-    return $?
-  }
 
   while :; do
     "$@" &
     child_pid=$!
+    command_started_at="$SECONDS"
+    heartbeat_at=$((SECONDS + 60))
+    check_at=$((SECONDS + 5))
+    last_progress_at="$SECONDS"
+    snapshot="$(_kartoos_progress_snapshot)"
     while kill -0 "$child_pid" 2>/dev/null; do
       key=""
-      IFS= read -r -s -n 1 -t 0.1 key </dev/tty || true
-      if [[ "$key" == $'\x10' ]]; then
+      if (( tty_interactive )); then
+        IFS= read -r -s -n 1 -t 0.1 key </dev/tty || true
+      fi
+      if [[ -f "${KARTOOS_CTRL_DIR:-/nonexistent}/abort" || -f "${KARTOOS_CTRL_DIR:-/nonexistent}/skip-current" || "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]]; then
+        _kartoos_stop_controlled_child "$child_pid"
+        _kartoos_restore_pause_tty
+        return 130
+      fi
+      if (( tty_interactive )) && [[ "$key" == $'\x10' ]]; then
         paused=1
         _kartoos_stop_controlled_child "$child_pid"
         printf '\r\033[K%s%s[~] Scan paused. Press Ctrl+P to rerun this command.%s\n' \
@@ -451,6 +601,16 @@ _kartoos_run_controlled_inner() {
         _kartoos_restore_pause_tty
         return 130
       fi
+      if _kartoos_controlled_tick "$child_pid" "$command_started_at" "$heartbeat_at" "$check_at" "$snapshot" "$last_progress_at"; then
+        snapshot="$KARTOOS_WATCH_SNAPSHOT"
+        last_progress_at="$KARTOOS_WATCH_LAST_PROGRESS"
+        heartbeat_at="$KARTOOS_WATCH_HEARTBEAT_AT"
+        check_at="$KARTOOS_WATCH_CHECK_AT"
+      else
+        _kartoos_restore_pause_tty
+        return 124
+      fi
+      (( tty_interactive )) || sleep 0.1
     done
 
     if (( paused )); then
@@ -476,7 +636,7 @@ _kartoos_run_controlled() {
   fi
   slots_dir="${KARTOOS_CTRL_DIR}/command-slots"
   if ! mkdir -p "$slots_dir" 2>/dev/null; then
-    printf '[command-limit] unable to initialize the three-command semaphore\n' >&2
+    printf '[command-limit] unable to initialize the command semaphore\n' >&2
     return 1
   fi
 
@@ -489,7 +649,7 @@ _kartoos_run_controlled() {
       if mkdir "$slot_dir" 2>/dev/null; then
         if (( waiting_reported )); then
           _kartoos_ui_event running "$active_tool"
-          if [[ "${KARTOOS_PARALLEL_GROUP:-0}" -eq 1 && -w /dev/tty ]]; then
+          if [[ "${KARTOOS_PARALLEL_GROUP:-0}" -eq 1 ]] && _kartoos_has_control_tty; then
             printf '%s  [~] %-18s running (slot available)%s\n' "$KARTOOS_CLR_CYAN" "$active_tool" "$KARTOOS_CLR_RESET" >/dev/tty
           fi
         fi
@@ -502,7 +662,7 @@ _kartoos_run_controlled() {
     done
     if (( ! waiting_reported )); then
       _kartoos_ui_event waiting "$active_tool" "waiting for one of ${max_commands} command slots"
-      if [[ "${KARTOOS_PARALLEL_GROUP:-0}" -eq 1 && -w /dev/tty ]]; then
+      if [[ "${KARTOOS_PARALLEL_GROUP:-0}" -eq 1 ]] && _kartoos_has_control_tty; then
         printf '%s  [~] %-18s waiting for a command slot%s\n' "$KARTOOS_CLR_YELLOW" "$active_tool" "$KARTOOS_CLR_RESET" >/dev/tty
       fi
       waiting_reported=1
@@ -521,6 +681,12 @@ kartoos_run_tool() {
 
   local tool="$1"
   shift
+
+  # Every external tool gets a finite wall-clock cap unless its caller has
+  # selected a tighter profile-specific limit. Explicitly configured
+  # brute-force jobs keep their caller-provided fixed cap.
+  local KARTOOS_TOOL_TIMEOUT="${KARTOOS_TOOL_TIMEOUT:-900}"
+  export KARTOOS_TOOL_TIMEOUT
 
   local -a prefix=()
   if [[ "${KARTOOS_TOOL_TIMEOUT:-0}" =~ ^[0-9]+$ ]] && (( ${KARTOOS_TOOL_TIMEOUT:-0} > 0 )); then

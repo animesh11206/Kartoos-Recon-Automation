@@ -134,7 +134,7 @@ def fetch(url, scope_path, target, output_path):
                 return 12
             if not body:
                 print("empty response", file=sys.stderr)
-                return 13
+                return 18
             if looks_like_html(body):
                 print("HTML response skipped", file=sys.stderr)
                 return 11
@@ -148,7 +148,7 @@ def fetch(url, scope_path, target, output_path):
         return 10
     except urllib.error.HTTPError as exc:
         print("HTTP response status " + str(exc.code), file=sys.stderr)
-        return 13
+        return 17
     except (socket.timeout, TimeoutError):
         print("request timed out", file=sys.stderr)
         return 14
