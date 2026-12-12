@@ -27,12 +27,12 @@ Profiles:
   --low-bandwidth can be combined with any profile.
 
 Wordlists:
-  DNS subdomains and virtual hosts  SecLists top 110,000 DNS names
-  Web paths                       SecLists RAFT medium directories
-  Hidden parameters               SecLists Burp parameter names
+  DNS subdomains and virtual hosts  Bundled 110,000-name list
+  Web paths                       Bundled directory discovery list
+  Hidden parameters               Bundled parameter name list
   API routes                      Assetnote Kiterunner routes-small
-  Each profile uses the whole selected list; elapsed-time caps can still leave
-  partial results. SecLists lists are fetched from a pinned commit at image build.
+  Each profile uses the whole bundled list; elapsed-time caps can still leave
+  partial results. The wordlists are included in the image build context.
 
 Output:
   <output>/<target>/<UTC timestamp>/

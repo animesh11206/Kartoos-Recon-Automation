@@ -1,4 +1,2 @@
-*
-!Dockerfile
-!src
-!wordlists
+.git
+**/.git

@@ -310,9 +310,10 @@ _run_passive_subdomains() {
     local crt_query_rc=0 crt_query_http="unknown"
     : > "$crt_json"
     : > "$crt_http_status"
-    _kartoos_run_controlled curl -fsSL --connect-timeout 15 --max-time "$crt_timeout" --retry 1 --retry-delay 2 --retry-max-time 15 \
-      --retry-connrefused --get --data-urlencode "q=${crt_query}" --data-urlencode "output=json" --data-urlencode "deduplicate=Y" \
-      -H "Accept: application/json" -A "Kartoos-Recon-Automation/1.0" \
+    _kartoos_run_controlled curl -fsSL --connect-timeout 15 --max-time "$crt_timeout" \
+      --retry 3 --retry-delay 3 --retry-max-time 45 --retry-all-errors --retry-connrefused \
+      --get --data-urlencode "q=${crt_query}" --data-urlencode "output=json" \
+      -H "Accept: application/json" \
       "https://crt.sh/" -o "$crt_json" -w '%{http_code}\n' >"$crt_http_status" 2>>"$crt_diag" || crt_query_rc=$?
     if [[ -s "$crt_http_status" ]]; then
       crt_query_http="$(tail -n 1 "$crt_http_status" 2>/dev/null || true)"

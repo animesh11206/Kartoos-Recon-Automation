@@ -192,14 +192,14 @@ kartoos -h | --help
 |---|---|---|---|
 | Subdomain Passive Timeout / Amass | 10m tools / 15m `amass` (20m hard cap) | 20m tools / 30m `amass` (35m hard cap) | 30m tools / 60m `amass` (65m hard cap) |
 | `crt.sh` Request Timeout | 120s per attempt (one quick retry; Cert Spotter fallback on failure or zero matching names) | 120s per attempt (one quick retry; Cert Spotter fallback on failure or zero matching names) | 120s per attempt (one quick retry; Cert Spotter fallback on failure or zero matching names) |
-| `dnsx` DNS Wordlist Bruteforce | Off | Off | **On** (full SecLists 110,000-name list; `60` DNS requests/sec; `1,800s` cap) |
+| `dnsx` DNS Wordlist Bruteforce | Off | Off | **On** (full bundled 110,000-name list; `60` DNS requests/sec; `1,800s` cap) |
 | `alterx` Permutations Cap / Timeouts | `25,000` (top 100 subs; `12` DNS req/sec; 10m generation / 40m resolution) | `50,000` (`25` DNS req/sec; 20m generation / 40m resolution) | `100,000` (`50` DNS req/sec; 30m generation / 45m resolution) |
 | `cloud_enum` | `-qs -t 10` (`180s` cap) | `-t 15` (`300s` cap) | `-t 20` (`600s` cap) |
 | `naabu` / `nmap` | `-tp 100` / `-sV` (`15` probes/sec; naabu `180s`; nmap `150s`/host, `30m` total) | `-tp 1000` / `-sV` (`30` probes/sec; naabu `360s`; nmap `270s`/host, `2h` total) | `-tp full` / `-sV -sC` (`60` probes/sec; naabu `720s`; nmap `510s`/host, `4h` total) |
 | `katana` Crawl Depth, Targets & JS Limit | `-d 3`, `30` targets, `2m` / up to `100` JS files | `-d 4`, `100` targets, `4m` / up to `300` JS files | `-d 5`, `250` targets, `6m` / up to `800` JS files |
-| `ffuf` VHosts (SecLists 110,000 DNS names) | Full wordlist (`3` origins; `3` req/sec) | Full wordlist (`8` origins; `5` req/sec) | Full wordlist (`20` origins; `10` req/sec) |
-| `ffuf` Web Paths (SecLists RAFT medium directories) | Full wordlist (`3` hosts; `3` req/sec; `90s`/host) | Full wordlist (`8` hosts; `5` req/sec; `240s`/host) | Full wordlist (`20` hosts; `10` req/sec; `300s`/host) |
-| `x8` Hidden Params (SecLists Burp parameter names) | Full wordlist (`5` URLs; one request at a time) | Full wordlist (`20` URLs; one request at a time) | Full wordlist (`50` URLs; one request at a time) |
+| `ffuf` VHosts (bundled 110,000 DNS names) | Full wordlist (`3` origins; `3` req/sec) | Full wordlist (`8` origins; `5` req/sec) | Full wordlist (`20` origins; `10` req/sec) |
+| `ffuf` Web Paths (bundled directory list) | Full wordlist (`3` hosts; `3` req/sec; `90s`/host) | Full wordlist (`8` hosts; `5` req/sec; `240s`/host) | Full wordlist (`20` hosts; `10` req/sec; `300s`/host) |
+| `x8` Hidden Params (bundled parameter list) | Full wordlist (`5` URLs; one request at a time) | Full wordlist (`20` URLs; one request at a time) | Full wordlist (`50` URLs; one request at a time) |
 | `kr` Kiterunner API Routes (Assetnote `routes-small.kite`) | Full wordlist (`5` hosts; one connection / host) | Full wordlist (`15` hosts; one connection / host) | Full wordlist (`40` hosts; one connection / host) |
 | `httpx` Post-Crawl Verification | Up to `2,000` targets | Up to `10,000` targets | Up to `50,000` targets |
 | `gowitness` Screenshot Cap | Up to `25` targets | Up to `75` targets | Up to `200` targets |
@@ -379,6 +379,6 @@ The parsers keep concise, searchable summaries while the native JSON, JSONL, or 
 | `src/lib/flags.sh` | Shared target validation, flags, output setup, and terminal UI |
 | `src/lib/api_env.sh` | API environment handling and temporary config lifecycle |
 | `src/lib/render_api_configs.py` | Writes provider-specific temporary tool configs |
-| `wordlists/` | Wordlist choices and DNS resolvers; SecLists dictionaries are downloaded from a pinned commit during the Docker build (see `wordlists/README.md`) |
+| `wordlists/` | Bundled wordlists and DNS resolvers copied into the image (see `wordlists/README.md`) |
 | `Dockerfile` | Builds the container image and installs the toolchain |
 
