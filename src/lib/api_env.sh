@@ -418,6 +418,19 @@ _kartoos_run_controlled_inner() {
   local tty_state="" child_pid="" key="" rc=0 paused=0 tty_interactive=0
   local command_started_at=0 heartbeat_at=0 check_at=0 last_progress_at=0 snapshot=""
   local stall_was_configured=0 progress_file="" fd=0 index=0 arg="" output_path="" tool_name=""
+  # Outside crawling, ignore wall-clock timeout wrappers. Those stages stop
+  # only through user interruption or their configured no-progress watchdog.
+  if [[ "${KARTOOS_CURRENT_STAGE:-}" != "04_crawling" && "${KARTOOS_CURRENT_STAGE:-}" != "06_screenshots" && "${1:-}" == "timeout" ]]; then
+    shift
+    while (( $# > 0 )); do
+      case "$1" in
+        -k|--kill-after|-s|--signal|-p|--preserve-status) shift 2 ;;
+        --kill-after=*|--signal=*|-v|--verbose|-f|--foreground) shift ;;
+        -*) shift ;;
+        *) shift; break ;;
+      esac
+    done
+  fi
   local KARTOOS_TOOL_TIMEOUT="${KARTOOS_TOOL_TIMEOUT:-0}"
   local -a watch_args=("$@")
   local -a watched_files=()
@@ -682,10 +695,9 @@ kartoos_run_tool() {
   local tool="$1"
   shift
 
-  # Every external tool gets a finite wall-clock cap unless its caller has
-  # selected a tighter profile-specific limit. Explicitly configured
-  # brute-force jobs keep their caller-provided fixed cap.
-  local KARTOOS_TOOL_TIMEOUT="${KARTOOS_TOOL_TIMEOUT:-900}"
+  # Wall-clock caps are opt-in. Progress-aware callers use the idle watchdog;
+  # long-running tools are allowed to finish when they keep producing output.
+  local KARTOOS_TOOL_TIMEOUT="${KARTOOS_TOOL_TIMEOUT:-0}"
   export KARTOOS_TOOL_TIMEOUT
 
   local -a prefix=()
