@@ -51,6 +51,7 @@ dnsx_threads=100
 dnsx_rate=100
 dnsx_retry_count=2
 dnsx_query_timeout=3s
+dns_bruteforce_word_count=25000
 httpx_alive_threads=50
 httpx_alive_req_timeout=10
 httpx_alive_retries=1
@@ -64,7 +65,7 @@ case "$KARTOOS_MODE" in
     amass_stall_timeout=180
     amass_dns_queries=100
     alterx_timeout=600
-    alterx_max_subs=100
+    alterx_max_subs=0
     # Keep quick permutation DNS work inside a short, measurable budget.
     # This is generated work, not a bundled wordlist scan.
     alterx_max_perms=300
@@ -72,6 +73,7 @@ case "$KARTOOS_MODE" in
     alterx_dnsx_rate=100
     dns_bruteforce_timeout=600
     dns_bruteforce_rate=100
+    dns_bruteforce_word_count=5000
     dnsx_alive_timeout=360
     dnsx_threads=100
     dnsx_rate=100
@@ -92,6 +94,7 @@ case "$KARTOOS_MODE" in
     alterx_dnsx_rate=100
     dns_bruteforce_timeout=1200
     dns_bruteforce_rate=100
+    dns_bruteforce_word_count=25000
     dnsx_alive_timeout=1200
     dnsx_threads=100
     dnsx_rate=100
@@ -110,6 +113,7 @@ case "$KARTOOS_MODE" in
     alterx_dnsx_rate=100
     dns_bruteforce_timeout=1800
     dns_bruteforce_rate=100
+    dns_bruteforce_word_count=110000
     dnsx_alive_timeout=1800
     dnsx_threads=100
     dnsx_rate=100
@@ -139,17 +143,20 @@ if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   httpx_alive_rate=5
   case "$KARTOOS_MODE" in
     quick)
-      alterx_max_subs=10
+      dns_bruteforce_word_count=1000
+      alterx_max_subs=0
       alterx_max_perms=300
       alterx_dnsx_timeout=240
       ;;
     standard)
-      alterx_max_subs=15
+      dns_bruteforce_word_count=2500
+      alterx_max_subs=0
       alterx_max_perms=750
       alterx_dnsx_timeout=540
       ;;
     deep)
-      alterx_max_subs=25
+      dns_bruteforce_word_count=5000
+      alterx_max_subs=0
       alterx_max_perms=1500
       alterx_dnsx_timeout=960
       ;;
@@ -523,7 +530,8 @@ _run_passive_subdomains() {
   local amass_stall_marker="${stage_tmp}/amass_stalled.seconds"
   local am_rc=0
   # Amass can keep draining graph/database work after its internal limit fires.
-  local amass_hard_timeout=$(( amass_timeout_mins * 60 + 60 ))
+  # Leave it a five-minute flush window so useful graph output is not cut off.
+  local amass_hard_timeout=$(( amass_timeout_mins * 60 + 300 ))
   mkdir -p "$amass_dir"
   : > "$amass_raw"
   : > "$amass_console"
@@ -596,13 +604,22 @@ PY
 }
 
 _run_wordlist_bruteforce() {
-  local wordlist="${KARTOOS_WORDLISTS}/subdomain discovery.txt"
+  local wordlist_source="${KARTOOS_WORDLISTS}/subdomain discovery.txt"
+  local wordlist="${stage_tmp}/dns_bruteforce_wordlist.txt"
   local dnsx_out="${sub_logs}/dnsx_bruteforce.txt"
   local dnsx_progress="${stage_tmp}/dnsx_bruteforce_progress.log"
 
-  if [[ ! -s "$wordlist" ]]; then
+  if [[ ! -s "$wordlist_source" ]]; then
     tool_failures=$((tool_failures + 1))
     kartoos_ui_tool_fail "dnsx-bruteforce"
+    return 0
+  fi
+
+  head -n "$dns_bruteforce_word_count" "$wordlist_source" \
+    | tr -d '\r' | sed '/^[[:space:]]*$/d; /^[[:space:]]*#/d' > "$wordlist"
+  if [[ ! -s "$wordlist" ]]; then
+    tool_failures=$((tool_failures + 1))
+    kartoos_ui_tool_fail "dnsx-bruteforce" "wordlist is empty"
     return 0
   fi
 
@@ -610,9 +627,10 @@ _run_wordlist_bruteforce() {
   kartoos_ui_tool_start "dnsx-bruteforce"
   : > "$dnsx_out"
   : > "$dnsx_progress"
-  KARTOOS_TOOL_TIMEOUT="$dns_bruteforce_timeout" KARTOOS_PROGRESS_DETAIL_FILE="$dnsx_progress" \
+  KARTOOS_TOOL_TIMEOUT="$dns_bruteforce_timeout" KARTOOS_PROGRESS_FILES="${dnsx_out}|${dnsx_progress}" \
+  KARTOOS_PROGRESS_DETAIL_FILE="$dnsx_progress" KARTOOS_STALL_TIMEOUT=120 \
     kartoos_run_tool dnsx -d "$target" -w "$wordlist" \
-    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -stats -nc -duc \
+    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -auto-wildcard -silent -stats -si 10 -nc -duc \
     -t "$dnsx_threads" -rl "$dns_bruteforce_rate" -retry "$dnsx_retry_count" -timeout "$dnsx_query_timeout" \
     -o "$dnsx_out" >/dev/null 2>"$dnsx_progress" || dnsx_rc=$?
   if [[ -s "$dnsx_progress" ]]; then
@@ -682,7 +700,31 @@ _run_alterx_permutations() {
 
   if (( alterx_max_perms > 0 )); then
     local alt_sliced="${stage_tmp}/alterx_sliced.cands"
-    head -n "$alterx_max_perms" "$alt_cand" > "$alt_sliced"
+    local alt_candidate_count
+    alt_candidate_count="$(wc -l < "$alt_cand" | tr -d '[:space:]')"
+    python3 - "$alt_cand" "$alt_sliced" "$alterx_max_perms" "$alt_candidate_count" <<'PY'
+import sys
+
+source, output, limit_s, count_s = sys.argv[1:5]
+limit = int(limit_s)
+count = int(count_s)
+if count <= limit:
+    with open(source, "r", encoding="utf-8", errors="ignore") as src, open(output, "w", encoding="utf-8") as dst:
+        for line in src:
+            dst.write(line)
+else:
+    spacing = (count - 1) / (limit - 1) if limit > 1 else 0
+    wanted = 0
+    next_index = 0 if limit > 1 else count // 2
+    with open(source, "r", encoding="utf-8", errors="ignore") as src, open(output, "w", encoding="utf-8") as dst:
+        for index, line in enumerate(src):
+            if index == next_index:
+                dst.write(line)
+                wanted += 1
+                if wanted >= limit:
+                    break
+                next_index = int(wanted * spacing + 0.5) if limit > 1 else count
+PY
     mv -f "$alt_sliced" "$alt_cand"
   fi
 
@@ -739,13 +781,17 @@ _run_dns_alive_check() {
   : > "$dnsx_alive_jsonl"
   : > "$dnsx_progress"
   local dx_rc=0
+  local dnsx_target_count dnsx_estimated_timeout dnsx_run_timeout="$dnsx_alive_timeout"
+  dnsx_target_count="$(wc -l < "$all_subs" | tr -d '[:space:]')"
+  dnsx_estimated_timeout=$(( ((dnsx_target_count + dnsx_rate - 1) / dnsx_rate) * 2 + 60 ))
+  (( dnsx_run_timeout < dnsx_estimated_timeout )) && dnsx_run_timeout="$dnsx_estimated_timeout"
   kartoos_ui_tool_start "dnsx"
-  KARTOOS_TOOL_TIMEOUT="$dnsx_alive_timeout" KARTOOS_PROGRESS_FILES="${dnsx_alive_jsonl}|${dnsx_progress}" \
-  KARTOOS_PROGRESS_DETAIL_FILE="$dnsx_progress" \
   # These are already passively discovered names. Wildcard probing is useful
   # for generated/brute-force candidates, but adds many DNS requests here.
-  KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool dnsx -l "$all_subs" -a -aaaa -cdn -asn -resp -j \
-    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -silent -stats -nc -duc -t "$dnsx_threads" -rl "$dnsx_rate" \
+  KARTOOS_TOOL_TIMEOUT="$dnsx_run_timeout" KARTOOS_PROGRESS_FILES="${dnsx_alive_jsonl}|${dnsx_progress}" \
+  KARTOOS_PROGRESS_DETAIL_FILE="$dnsx_progress" KARTOOS_STALL_TIMEOUT=60 \
+    kartoos_run_tool dnsx -l "$all_subs" -a -aaaa -cdn -asn -resp -j \
+    -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -silent -stats -si 10 -nc -duc -t "$dnsx_threads" -rl "$dnsx_rate" \
     -retry "$dnsx_retry_count" -timeout "$dnsx_query_timeout" -o "$dnsx_alive_jsonl" >/dev/null 2>"$dnsx_progress" || dx_rc=$?
   if [[ -s "$dnsx_progress" ]]; then
     cp -f "$dnsx_progress" "${sub_logs}/dnsx_alive_progress.log"
@@ -814,8 +860,12 @@ _run_http_alive_check() {
   local hx_rc=0
   kartoos_ui_tool_start "httpx"
   local httpx_progress="${stage_tmp}/httpx_alive_progress.log"
+  local http_target_count http_estimated_timeout http_run_timeout="$httpx_alive_timeout"
+  http_target_count="$(wc -l < "$http_input" | tr -d '[:space:]')"
+  http_estimated_timeout=$(( ((http_target_count + httpx_alive_rate - 1) / httpx_alive_rate) * 2 + 60 ))
+  (( http_run_timeout < http_estimated_timeout )) && http_run_timeout="$http_estimated_timeout"
   : > "$httpx_progress"
-  KARTOOS_TOOL_TIMEOUT="$httpx_alive_timeout" KARTOOS_PROGRESS_FILES="${httpx_out}|${httpx_progress}" \
+  KARTOOS_TOOL_TIMEOUT="$http_run_timeout" KARTOOS_PROGRESS_FILES="${httpx_out}|${httpx_progress}" \
   KARTOOS_PROGRESS_DETAIL_FILE="$httpx_progress" \
   KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool httpx -l "$http_input" -silent -stats -si 10 -nc -duc -no-stdin \
     -t "$httpx_alive_threads" -rl "$httpx_alive_rate" -timeout "$httpx_alive_req_timeout" \
@@ -874,6 +924,7 @@ _kartoos_append_log "[01_discovery] Profile [${KARTOOS_MODE}] for ${KARTOOS_TARG
 case "$KARTOOS_MODE" in
   quick|standard)
     _run_passive_subdomains
+    _run_wordlist_bruteforce
     _run_alterx_permutations
     ;;
   deep)

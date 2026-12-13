@@ -99,7 +99,7 @@ nuclei_req_timeout=10
 nuclei_retries=1
 nuclei_max_extra_urls=30
 nuclei_max_targets=0
-nikto_max_hosts=5
+nikto_max_hosts=0
 nikto_maxtime=90
 nikto_req_timeout=8
 nikto_cmd_timeout=120
@@ -108,53 +108,52 @@ subzy_conc=8
 
 case "$KARTOOS_MODE" in
   quick)
-    nuclei_timeout=300
+    nuclei_timeout=900
     nuclei_conc=25
     nuclei_rate_limit=60
     nuclei_req_timeout=8
     nuclei_retries=1
-    nuclei_max_extra_urls=0
-    nuclei_max_targets=3
+    nuclei_max_targets=0
+    nuclei_max_extra_urls=20
     ;;
   standard)
-    nuclei_timeout=600
+    nuclei_timeout=1800
     nuclei_conc=25
     nuclei_rate_limit=60
     nuclei_req_timeout=10
     nuclei_retries=1
     nuclei_max_extra_urls=30
-    nikto_max_hosts=5
-    nikto_maxtime=90
+    nikto_max_hosts=0
+    nikto_maxtime=60
     nikto_req_timeout=8
-    nikto_cmd_timeout=120
+    nikto_cmd_timeout=90
     subzy_timeout=180
     subzy_conc=12
     ;;
   deep)
-    nuclei_timeout=1200
+    nuclei_timeout=3600
     nuclei_conc=25
     nuclei_rate_limit=60
     nuclei_req_timeout=12
     nuclei_retries=2
     nuclei_max_extra_urls=100
-    nikto_max_hosts=15
-    nikto_maxtime=180
+    nikto_max_hosts=0
+    nikto_maxtime=120
     nikto_req_timeout=10
-    nikto_cmd_timeout=240
+    nikto_cmd_timeout=150
     subzy_timeout=300
     subzy_conc=12
     ;;
 esac
 
 if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
-  nuclei_timeout=600
+  nuclei_timeout=3600
   nuclei_conc=3
   nuclei_rate_limit=3
   nuclei_req_timeout=8
   nuclei_retries=0
   nuclei_max_extra_urls=5
-  [[ "$KARTOOS_MODE" == "quick" ]] && nuclei_max_targets=1
-  nikto_max_hosts=2
+  nikto_max_hosts=0
   nikto_maxtime=45
   nikto_req_timeout=5
   nikto_cmd_timeout=90
@@ -259,6 +258,10 @@ PY
       fallback_httpx_timeout=600
       fallback_httpx_rate=5
     fi
+    local fallback_host_count fallback_httpx_estimate
+    fallback_host_count="$(wc -l < "$seed_hosts" | tr -d '[:space:]')"
+    fallback_httpx_estimate=$(( ((fallback_host_count + fallback_httpx_rate - 1) / fallback_httpx_rate) * 2 + 60 ))
+    (( fallback_httpx_timeout < fallback_httpx_estimate )) && fallback_httpx_timeout="$fallback_httpx_estimate"
     local fallback_httpx_rc=0
     kartoos_ui_tool_start "httpx-fallback"
     local fallback_httpx_progress="${vuln_logs}/httpx_fallback_progress.log"
@@ -295,7 +298,7 @@ PY
       cat "$graphql_leads_file"
     fi
     if [[ -s "$api_endpoints_file" ]]; then
-      head -n 25 "$api_endpoints_file"
+      cat "$api_endpoints_file"
     fi
     if (( nuclei_max_extra_urls > 0 )) && [[ -s "$url_pool" ]]; then
       grep -E '\?|(/(api|admin|auth|login|graphql|swagger|actuator|upload|debug)|(\.php|\.asp|\.jsp))' "$url_pool" 2>/dev/null \
@@ -435,6 +438,10 @@ _run_nuclei() {
   init_kartoos_api_configs || true
   local tpl_root="/root/nuclei-templates"
   local nuclei_progress="${vuln_logs}/nuclei_progress.log"
+  local nuclei_target_count nuclei_estimated_timeout nuclei_run_timeout="$nuclei_timeout"
+  nuclei_target_count="$(wc -l < "$nuclei_targets" | tr -d '[:space:]')"
+  nuclei_estimated_timeout=$(( ((nuclei_target_count * 10 + nuclei_rate_limit - 1) / nuclei_rate_limit) * 2 + 120 ))
+  (( nuclei_run_timeout < nuclei_estimated_timeout )) && nuclei_run_timeout="$nuclei_estimated_timeout"
   : > "$nuclei_progress"
   local -a n_args=(-l "$nuclei_targets" -c "$nuclei_conc" -rl "$nuclei_rate_limit" -timeout "$nuclei_req_timeout" -retries "$nuclei_retries" -duc -no-stdin -nc -silent -stats -si 10 -or -ot -jle "$nuclei_jsonl")
   if [[ -n "${KARTOOS_NUCLEI_CONFIG:-}" && -f "${KARTOOS_NUCLEI_CONFIG}" ]]; then
@@ -464,8 +471,9 @@ _run_nuclei() {
 
   local n_rc=0
   kartoos_ui_tool_start "nuclei"
-  KARTOOS_PROGRESS_DETAIL_FILE="$nuclei_progress" \
-    _kartoos_run_controlled timeout -k 3 "$nuclei_timeout" nuclei "${n_args[@]}" </dev/null >/dev/null 2>"$nuclei_progress" || n_rc=$?
+  KARTOOS_PROGRESS_FILES="${nuclei_jsonl}|${nuclei_progress}" KARTOOS_PROGRESS_DETAIL_FILE="$nuclei_progress" \
+  KARTOOS_STALL_TIMEOUT=120 \
+    _kartoos_run_controlled timeout -k 3 "$nuclei_run_timeout" nuclei "${n_args[@]}" </dev/null >/dev/null 2>"$nuclei_progress" || n_rc=$?
 
   if [[ -s "$nuclei_jsonl" ]]; then
     python3 - "$nuclei_jsonl" "$nuclei_findings" <<'PY'
@@ -598,14 +606,23 @@ _run_nikto() {
 
   kartoos_ui_tool_start "nikto"
   local idx=0 succeeded=0 nik_interrupted=0 nik_timed_out=0 nik_failed=0
+  local nikto_progress="${vuln_logs}/nikto_progress.log"
+  local nikto_started_at="$SECONDS"
+  local nikto_target_count=0
+  local nikto_total_timeout=0
+  : > "$nikto_progress"
+  nikto_target_count="$(wc -l < "$web_targets" | tr -d '[:space:]')"
+  nikto_total_timeout=$((nikto_cmd_timeout * nikto_target_count))
   local -a part_pairs=()
   while IFS= read -r web_url; do
     [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && { nik_interrupted=1; break; }
     [[ -z "$web_url" ]] && continue
-    (( idx >= nikto_max_hosts )) && break
+    (( nikto_max_hosts > 0 && idx >= nikto_max_hosts )) && break
     idx=$((idx + 1))
     local part_out="${stage_tmp}/nikto_${idx}.json"
     local nik_rc=0
+    printf 'Hosts: %s/%s | scanning %s\n' "$idx" "$nikto_target_count" "$web_url" > "$nikto_progress"
+    kartoos_ui_tool_heartbeat "nikto" "$((SECONDS - nikto_started_at))" "$nikto_total_timeout" "$nikto_progress" 0
     _kartoos_run_controlled timeout -k 3 "$nikto_cmd_timeout" nikto -h "$web_url" -Tuning 1234578 -nointeractive -ask no -nocheck \
       -timeout "$nikto_req_timeout" -maxtime "$nikto_maxtime" -Format json -output "$part_out" </dev/null >/dev/null 2>&1 || nik_rc=$?
     if kartoos_tool_was_interrupted "$nik_rc"; then
@@ -626,6 +643,8 @@ _run_nikto() {
     elif [[ "$nik_rc" -eq 0 ]]; then
       succeeded=$((succeeded + 1))
     fi
+    printf 'Hosts: %s/%s finished; %s succeeded\n' "$idx" "$nikto_target_count" "$succeeded" > "$nikto_progress"
+    kartoos_ui_tool_heartbeat "nikto" "$((SECONDS - nikto_started_at))" "$nikto_total_timeout" "$nikto_progress" 0
   done < "$web_targets"
 
   if (( ${#part_pairs[@]} > 0 )); then

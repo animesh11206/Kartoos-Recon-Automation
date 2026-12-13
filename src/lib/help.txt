@@ -12,7 +12,7 @@ Options:
   -o, --output <dir>   Host directory for scan results (Bash/PowerShell launchers)
                        Default: the Kartoos installation directory
                        Also accepts -o=<dir> and --output=<dir>
-      --quick          Shorter scan profile; uses full recommended wordlists
+      --quick          Shorter per-host wordlists and time budgets; all hosts
       --deep           Broader scan profile; takes longer and sends more requests
       --low-bandwidth  Reduce request rates and concurrency
       --no-portscan    Skip port and service discovery
@@ -22,21 +22,21 @@ Options:
 
 Profiles:
   Standard is the default. --quick and --deep cannot be combined.
-  Profiles share complete, purpose-built wordlists; limits apply to targets,
-  request rates, and elapsed run time rather than taking the first N words.
-  Request-rate limits are per-tool aggregate ceilings. Quick mode keeps useful
-  throughput while reducing scan breadth; --low-bandwidth applies stricter caps.
-  Quick Nuclei checks high/critical exposures and takeovers on 3 priority URLs
-  (1 with --low-bandwidth) to keep its request budget useful.
+  Host-based scans receive all discovered hosts. Brute-force stages use short,
+  high-frequency wordlist prefixes in quick and standard profiles; deep uses
+  the full DNS list. Request-rate limits are per-tool aggregate ceilings.
+  AlterX seeds every discovered subdomain, then samples generated candidates
+  across the output to stay within each profile's request budget.
+  --low-bandwidth keeps hosts in scope while reducing rates, workers, and lists.
   --low-bandwidth can be combined with any profile.
 
 Wordlists:
-  DNS subdomains and virtual hosts  Bundled 110,000-name list
-  Web paths                       Bundled directory discovery list
-  Hidden parameters               Bundled parameter name list
+  DNS names: 5,000 quick / 25,000 standard / 110,000 deep
+  VHosts:    500 quick / 2,500 standard / 5,000 deep
+  Parameters: 750 quick / 2,000 standard / 4,000 deep
+  Web paths: 500 quick / 1,500 standard / 2,571 deep
   API routes                      Assetnote Kiterunner routes-small
-  Each profile uses the whole bundled list; elapsed-time caps can still leave
-  partial results. The wordlists are included in the image build context.
+  --low-bandwidth uses shorter prefixes. Source lists are bundled in the image.
   Kiterunner uses its default phased scan over the complete routes-small file;
   forced full-scan mode can expand work to hundreds of thousands of requests.
 
@@ -57,16 +57,16 @@ Controls (interactive terminal):
 Command time limits:
   Each external tool has a maximum run time. A timed-out command and its child
   processes are stopped, partial results are kept, and later stages continue.
-  Long commands show elapsed time in the live status row. Commands that stream
-  result files are stopped after 5 minutes without file progress (Amass and
-  stats-enabled DNS, HTTP, and crawl steps use shorter profile limits). Finding-only scans
-  and brute-force jobs use fixed time limits and do not use idle-output detection.
+  Long commands show elapsed time and available request/host counts in the live
+  status row. Result-streaming tools stop after a period without file progress;
+  Amass and stats-enabled DNS, HTTP, and crawl steps use shorter limits.
+  Finding-only tools use wall-clock caps. Stats-enabled brute-force jobs also
+  report progress and stop after an idle interval.
   When available, processed-host/request counts appear in the live status row.
   Tools without a profile-specific cap have a 15-minute maximum by default.
   A command with useful output or measured progress at its wall-clock cap keeps
-  its partial results and is shown as timed out. A cap without output or
-  measurable work is reported as a stage error. Brute-force jobs use wall caps
-  and progress reporting, not idle-output termination.
+  its partial results. Target-based caps grow with input size where supported;
+  progress-aware commands stop after an idle period instead of appearing stuck.
 
 Examples:
   ./kartoos example.com --quick --no-portscan

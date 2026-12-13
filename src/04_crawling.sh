@@ -192,12 +192,13 @@ vhost_origins="${stage_tmp}/vhost_origins.txt"
 : > "$scope_domains"
 : > "$vhost_origins"
 
-# Mode calibration: normal profiles share throughput ceilings and use the full
-# recommended wordlists; profile differences come from target counts, timeouts,
-# and crawl depth.
-max_katana_targets=100
+# Normal profiles cover every discovered host. Smaller high-frequency lists
+# keep per-host fuzzing bounded while preserving broad host coverage.
+max_katana_targets=0
+katana_base_crawl_seconds=240
+katana_hosts_parallel=8
 katana_ext_filter="css,png,jpg,jpeg,gif,svg,ico,woff,woff2,ttf,eot,otf,mp4,mp3,webp,pdf,zip,gz,tar"
-katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 125 -timeout 6 -retry 1 -ct 4m)
+katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 125 -timeout 6 -retry 1)
 katana_hard_timeout=270
 gau_blacklist="png,jpg,jpeg,gif,svg,ico,woff,woff2,ttf,eot,otf,css,mp4,mp3,webp,pdf,zip,gz,tar"
 gau_args=(--subs --providers wayback,otx,urlscan --threads 6 --timeout 15 --retries 2 --blacklist "$gau_blacklist")
@@ -205,11 +206,14 @@ gau_hard_timeout=90
 max_js_download=300
 xnl_timeout=240
 trufflehog_timeout=180
-max_vhost_origins=8
-max_directory_hosts=8
-max_x8_urls=20
-max_kr_hosts=15
-max_gql_leads=10
+max_vhost_origins=0
+max_directory_hosts=0
+max_x8_urls=0
+max_kr_hosts=0
+vhost_wordlist_limit=2500
+directory_wordlist_limit=2571
+x8_wordlist_limit=2000
+max_gql_leads=0
 ffuf_threads=8
 ffuf_rate=15
 ffuf_vhost_maxtime=420
@@ -226,19 +230,23 @@ gitleaks_timeout=180
 
 case "$KARTOOS_MODE" in
   quick)
-    max_katana_targets=30
-    katana_args=(-d 3 -jc -kf robotstxt -fsu -mdp 150 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 125 -timeout 5 -retry 0 -ct 2m)
+    max_katana_targets=0
+    katana_base_crawl_seconds=120
+    katana_args=(-d 3 -jc -kf robotstxt -fsu -mdp 150 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 125 -timeout 5 -retry 0)
     katana_hard_timeout=150
     gau_args=(--subs --providers wayback,otx,urlscan --threads 6 --timeout 10 --retries 1 --blacklist "$gau_blacklist")
     gau_hard_timeout=45
     max_js_download=100
     xnl_timeout=120
     trufflehog_timeout=90
-    max_vhost_origins=3
-    max_directory_hosts=3
-    max_x8_urls=5
-    max_kr_hosts=5
-    max_gql_leads=5
+    max_vhost_origins=0
+    max_directory_hosts=0
+    max_x8_urls=0
+    max_kr_hosts=0
+    vhost_wordlist_limit=500
+    directory_wordlist_limit=500
+    x8_wordlist_limit=750
+    max_gql_leads=0
     ffuf_threads=8
     ffuf_rate=15
     ffuf_vhost_maxtime=90
@@ -252,72 +260,87 @@ case "$KARTOOS_MODE" in
     gitleaks_timeout=90
     ;;
   standard)
-    max_katana_targets=100
-    katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 125 -timeout 6 -retry 1 -ct 4m)
+    max_katana_targets=0
+    katana_base_crawl_seconds=240
+    katana_args=(-d 4 -jc -kf robotstxt -fx -td -fsu -mdp 300 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 125 -timeout 6 -retry 1)
     katana_hard_timeout=270
     gau_args=(--subs --providers wayback,otx,urlscan --threads 6 --timeout 15 --retries 2 --blacklist "$gau_blacklist")
     gau_hard_timeout=90
     max_js_download=300
     xnl_timeout=240
     trufflehog_timeout=180
-    max_vhost_origins=8
-    max_directory_hosts=8
-    max_x8_urls=20
-    max_kr_hosts=15
-    max_gql_leads=10
+    max_vhost_origins=0
+    max_directory_hosts=0
+    max_x8_urls=0
+    max_kr_hosts=0
+    vhost_wordlist_limit=2500
+    directory_wordlist_limit=1500
+    x8_wordlist_limit=2000
+    max_gql_leads=0
     ffuf_threads=8
-    ffuf_rate=15
+    ffuf_rate=20
     ffuf_vhost_maxtime=420
     ffuf_directory_maxtime=240
     x8_conc=8
     x8_per_url_timeout=120
     kr_conn=1
     kr_hosts=20
-    kr_timeout=600
+    kr_timeout=300
     jsluice_file_timeout=15
     gitleaks_timeout=180
     ;;
   deep)
-    max_katana_targets=250
-    katana_args=(-d 5 -jc -kf all -fx -td -fsu -mdp 600 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 125 -timeout 8 -retry 1 -ct 6m)
+    max_katana_targets=0
+    katana_base_crawl_seconds=360
+    katana_args=(-d 5 -jc -kf all -fx -td -fsu -mdp 600 -ob -or -ef "$katana_ext_filter" -j -c 12 -p 8 -rl 125 -timeout 8 -retry 1)
     katana_hard_timeout=400
     gau_args=(--subs --providers wayback,commoncrawl,otx,urlscan --threads 6 --timeout 20 --retries 2 --blacklist "$gau_blacklist")
     gau_hard_timeout=180
     max_js_download=800
     xnl_timeout=360
     trufflehog_timeout=300
-    max_vhost_origins=20
-    max_directory_hosts=20
-    max_x8_urls=50
-    max_kr_hosts=40
-    max_gql_leads=20
+    max_vhost_origins=0
+    max_directory_hosts=0
+    max_x8_urls=0
+    max_kr_hosts=0
+    vhost_wordlist_limit=5000
+    directory_wordlist_limit=2571
+    x8_wordlist_limit=4000
+    max_gql_leads=0
     ffuf_threads=8
-    ffuf_rate=15
+    ffuf_rate=20
     ffuf_vhost_maxtime=600
     ffuf_directory_maxtime=300
     x8_conc=8
     x8_per_url_timeout=180
     kr_conn=1
     kr_hosts=20
-    kr_timeout=900
+    kr_timeout=600
     jsluice_file_timeout=20
     gitleaks_timeout=300
     ;;
 esac
 
 if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
-  max_katana_targets=20
+  max_katana_targets=0
   max_js_download=25
-  max_vhost_origins=2
-  max_directory_hosts=2
-  max_x8_urls=2
-  max_kr_hosts=2
-  max_gql_leads=2
-  katana_args=(-d 2 -jc -kf robotstxt -fsu -mdp 50 -ob -or -ef "$katana_ext_filter" -j -c 2 -p 2 -rl 5 -timeout 5 -retry 0 -ct 90s)
+  max_vhost_origins=0
+  max_directory_hosts=0
+  max_x8_urls=0
+  max_kr_hosts=0
+  vhost_wordlist_limit=250
+  directory_wordlist_limit=200
+  x8_wordlist_limit=300
+  max_gql_leads=0
+  katana_args=(-d 2 -jc -kf robotstxt -fsu -mdp 50 -ob -or -ef "$katana_ext_filter" -j -c 2 -p 2 -rl 5 -timeout 5 -retry 0)
+  katana_base_crawl_seconds=90
+  katana_hosts_parallel=2
   katana_hard_timeout=120
   gau_args=(--subs --providers wayback,otx,urlscan --threads 2 --timeout 8 --retries 1 --blacklist "$gau_blacklist")
   ffuf_threads=1
   ffuf_rate=2
+  ffuf_vhost_maxtime=300
+  ffuf_directory_maxtime=180
   x8_conc=3
   x8_delay_ms=0
   x8_per_url_timeout=120
@@ -518,15 +541,26 @@ for _, u, scheme, host, port in candidates:
         continue
     seen_keys.add(key)
     selected.append(u)
-    if len(selected) >= limit:
+    if limit > 0 and len(selected) >= limit:
         break
 
 with open(out_path, "w", encoding="utf-8") as out:
     for u in selected:
         out.write(u + "\n")
 
+kat_selected = []
+kat_seen = set()
+for _, u, scheme, host, port in candidates:
+    key = (scheme, host, port)
+    if key in kat_seen:
+        continue
+    kat_seen.add(key)
+    kat_selected.append(u)
+    if kat_limit > 0 and len(kat_selected) >= kat_limit:
+        break
+
 with open(kat_out_path, "w", encoding="utf-8") as kout:
-    for _, u, _, _, _ in candidates[:kat_limit]:
+    for u in kat_selected:
         kout.write(u + "\n")
 PY
   fi
@@ -549,10 +583,18 @@ _run_katana() {
   fi
 
   local kat_rc=0
+  local katana_target_count katana_batch_count katana_crawl_seconds katana_crawl_duration katana_run_timeout
+  katana_target_count="$(wc -l < "$katana_targets" | tr -d '[:space:]')"
+  katana_batch_count=$(( (katana_target_count + katana_hosts_parallel - 1) / katana_hosts_parallel ))
+  (( katana_batch_count > 0 )) || katana_batch_count=1
+  katana_crawl_seconds=$((katana_base_crawl_seconds * katana_batch_count))
+  katana_crawl_duration="${katana_crawl_seconds}s"
+  katana_run_timeout="$katana_hard_timeout"
+  (( katana_run_timeout < katana_crawl_seconds + 30 )) && katana_run_timeout=$((katana_crawl_seconds + 30))
   kartoos_ui_tool_start "katana"
-  KARTOOS_TOOL_TIMEOUT="$katana_hard_timeout" KARTOOS_PROGRESS_FILES="${katana_jsonl}|${katana_errors}" \
+  KARTOOS_TOOL_TIMEOUT="$katana_run_timeout" KARTOOS_PROGRESS_FILES="${katana_jsonl}|${katana_errors}" \
   KARTOOS_PROGRESS_DETAIL_FILE="$katana_errors" \
-  KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool katana -list "$katana_targets" "${katana_args[@]}" -duc -nc -silent -stats -o "$katana_jsonl" </dev/null >/dev/null 2>"$katana_errors" || kat_rc=$?
+  KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool katana -list "$katana_targets" "${katana_args[@]}" -ct "$katana_crawl_duration" -duc -nc -silent -stats -o "$katana_jsonl" </dev/null >/dev/null 2>"$katana_errors" || kat_rc=$?
   if [[ -s "$katana_jsonl" ]]; then
     (jq -r 'select((.error // "") == "") | .request.endpoint // empty' "$katana_jsonl" 2>/dev/null || true) \
         | grep -E '^https?://' \
@@ -722,12 +764,13 @@ _run_uro_dedup() {
 _run_js_pipeline() {
   # Prioritize live crawled JS URLs before historical JS URLs; enforce strict scope filtering & precompute fetch metadata.
   local js_fetch_plan="${stage_tmp}/js_fetch_plan.tsv"
-  python3 - "$katana_urls" "$hist_merged" "$scope_domains" "$target" "$js_urls_file" "$js_fetch_plan" <<'PY'
+  python3 - "$katana_urls" "$hist_merged" "$scope_domains" "$target" "$js_urls_file" "$js_fetch_plan" "$max_js_download" <<'PY'
 import re
 import sys
 import urllib.parse
 
-katana_p, hist_p, scope_p, target, out_p, plan_p = sys.argv[1:7]
+katana_p, hist_p, scope_p, target, out_p, plan_p, extra_limit_s = sys.argv[1:8]
+extra_limit = int(extra_limit_s)
 scope = set()
 try:
     with open(scope_p, "r", encoding="utf-8", errors="ignore") as fh:
@@ -794,9 +837,24 @@ for src_p in (katana_p, hist_p):
     except FileNotFoundError:
         pass
 
-with open(out_p, "w", encoding="utf-8") as out, open(plan_p, "w", encoding="utf-8") as fp:
-    for js_host, base, u, resolve_base in ordered:
+primary_by_host = {}
+extras = []
+for item in ordered:
+    host_key = item[0].lower()
+    if host_key not in primary_by_host:
+        primary_by_host[host_key] = item
+    else:
+        extras.append(item)
+
+selected = list(primary_by_host.values())
+selected.extend(extras[:extra_limit] if extra_limit > 0 else extras)
+
+with open(out_p, "w", encoding="utf-8") as out:
+    for _, _, u, _ in ordered:
         out.write(u + "\n")
+
+with open(plan_p, "w", encoding="utf-8") as fp:
+    for js_host, base, u, resolve_base in selected:
         fp.write(f"{js_host}\t{base}\t{u}\t{resolve_base}\n")
 PY
 
@@ -995,7 +1053,6 @@ PY
   while IFS=$'\t' read -r js_host base_name js_url resolve_base; do
     [[ -z "$js_url" ]] && continue
     [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && { js_fetch_interrupted=1; break; }
-    (( attempted >= max_js_download )) && break
     attempted=$((attempted + 1))
     local prefix result_file b_file
     printf -v prefix '%04d' "$attempted"
@@ -1022,8 +1079,8 @@ PY
   js_capped_count=$((js_plan_count - attempted))
   (( js_capped_count < 0 )) && js_capped_count=0
   {
-    printf 'Discovered: %s\nAttempted: %s\nFetch limit: %s\nDownloaded: %s\nFailed: %s\nTimed out: %s\n' \
-      "$js_plan_count" "$attempted" "$max_js_download" "$js_dl_count" "$dl_failed" "$js_fetch_timeouts"
+    printf 'Selected: %s (one JS file per host plus up to %s extras)\nAttempted: %s\nDownloaded: %s\nFailed: %s\nTimed out: %s\n' \
+      "$js_plan_count" "$max_js_download" "$attempted" "$js_dl_count" "$dl_failed" "$js_fetch_timeouts"
     printf 'HTML skipped: %s\nHTTP unavailable: %s\nEmpty responses skipped: %s\nOff-scope redirects blocked: %s\nOversized skipped: %s\nFormat fallbacks: %s\n' \
       "$js_html_skipped" "$js_http_skipped" "$js_empty_skipped" "$js_redirect_blocked" "$js_oversized" "$js_format_fallbacks"
     printf 'Not attempted: %s\n' "$js_capped_count"
@@ -1429,6 +1486,8 @@ _run_ffuf_vhosts() {
     kartoos_ui_tool_skip "ffuf-vhosts"
     return 0
   fi
+  head -n "$vhost_wordlist_limit" "$vhost_wl" > "${vhost_wl}.limited"
+  mv -f "${vhost_wl}.limited" "$vhost_wl"
 
   kartoos_ui_tool_start "ffuf-vhosts"
   local scanned=0 succeeded=0 ffuf_interrupted=0 ffuf_timed_out=0 ffuf_failed=0
@@ -1442,12 +1501,12 @@ _run_ffuf_vhosts() {
   while IFS= read -r origin_url; do
     [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && { ffuf_interrupted=1; break; }
     [[ -z "$origin_url" ]] && continue
-    (( scanned >= max_vhost_origins )) && break
+    (( max_vhost_origins > 0 && scanned >= max_vhost_origins )) && break
     scanned=$((scanned + 1))
     local out_part="${stage_tmp}/ffuf_vhost_${scanned}.json"
     local ff_rc=0
     printf 'Origins: %s/%s | scanning %s\n' "$scanned" "$ffuf_origin_total" "$origin_url" > "$ffuf_progress"
-    kartoos_ui_tool_heartbeat "ffuf-vhosts" "$((SECONDS - ffuf_started_at))" "$ffuf_total_timeout" "$ffuf_progress"
+    kartoos_ui_tool_heartbeat "ffuf-vhosts" "$((SECONDS - ffuf_started_at))" "$ffuf_total_timeout" "$ffuf_progress" 0
     _kartoos_run_controlled timeout -k 3 "$ffuf_hard_timeout" ffuf -u "${origin_url%/}/" -H "Host: FUZZ.${target}" -w "$vhost_wl" -ac -sf -se -s -noninteractive -json \
       -t "$ffuf_threads" -rate "$ffuf_rate" -timeout 10 -maxtime-job "$ffuf_vhost_maxtime" -o "$out_part" </dev/null >/dev/null 2>&1 || ff_rc=$?
     if kartoos_tool_was_interrupted "$ff_rc"; then
@@ -1469,7 +1528,7 @@ _run_ffuf_vhosts() {
       ffuf_failed=1
     fi
     printf 'Origins: %s/%s finished; %s succeeded\n' "$scanned" "$ffuf_origin_total" "$succeeded" > "$ffuf_progress"
-    kartoos_ui_tool_heartbeat "ffuf-vhosts" "$((SECONDS - ffuf_started_at))" "$ffuf_total_timeout" "$ffuf_progress"
+    kartoos_ui_tool_heartbeat "ffuf-vhosts" "$((SECONDS - ffuf_started_at))" "$ffuf_total_timeout" "$ffuf_progress" 0
   done < "$vhost_origins"
 
   if [[ -s "$ffuf_vhosts_jsonl" ]]; then
@@ -1504,6 +1563,8 @@ _run_ffuf_directories() {
     kartoos_ui_tool_skip "ffuf-directories"
     return 0
   fi
+  head -n "$directory_wordlist_limit" "$dir_wl" > "${dir_wl}.limited"
+  mv -f "${dir_wl}.limited" "$dir_wl"
 
   # Fuzz each discovered web origin once, at its root, rather than spending
   # target slots on multiple crawled paths from the same host.
@@ -1532,7 +1593,7 @@ try:
                 continue
             seen.add(key)
             targets.append(origin)
-            if len(targets) >= limit:
+            if limit > 0 and len(targets) >= limit:
                 break
 except FileNotFoundError:
     pass
@@ -1559,12 +1620,12 @@ PY
   while IFS= read -r root_url; do
     [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && { ffuf_interrupted=1; break; }
     [[ -z "$root_url" ]] && continue
-    (( scanned >= max_dir_targets )) && break
+    (( max_dir_targets > 0 && scanned >= max_dir_targets )) && break
     scanned=$((scanned + 1))
     local out_part="${stage_tmp}/ffuf_directory_${scanned}.json"
     local ff_rc=0
     printf 'Hosts: %s/%s | scanning %s\n' "$scanned" "$ffuf_directory_total" "$root_url" > "$ffuf_progress"
-    kartoos_ui_tool_heartbeat "ffuf-directories" "$((SECONDS - ffuf_started_at))" "$ffuf_total_timeout" "$ffuf_progress"
+    kartoos_ui_tool_heartbeat "ffuf-directories" "$((SECONDS - ffuf_started_at))" "$ffuf_total_timeout" "$ffuf_progress" 0
     _kartoos_run_controlled timeout -k 3 "$ffuf_hard_timeout" ffuf -u "${root_url%/}/FUZZ" -w "$dir_wl" \
       -ac -sf -se -s -noninteractive -json -t "$ffuf_threads" -rate "$ffuf_rate" \
       -timeout 10 -maxtime-job "$ffuf_directory_maxtime" -o "$out_part" \
@@ -1588,7 +1649,7 @@ PY
       ffuf_failed=1
     fi
     printf 'Hosts: %s/%s finished; %s succeeded\n' "$scanned" "$ffuf_directory_total" "$succeeded" > "$ffuf_progress"
-    kartoos_ui_tool_heartbeat "ffuf-directories" "$((SECONDS - ffuf_started_at))" "$ffuf_total_timeout" "$ffuf_progress"
+    kartoos_ui_tool_heartbeat "ffuf-directories" "$((SECONDS - ffuf_started_at))" "$ffuf_total_timeout" "$ffuf_progress" 0
   done < "$dir_targets"
 
   if [[ -s "$ffuf_directories_jsonl" ]]; then
@@ -1691,8 +1752,24 @@ for extra_p in (forms_p, xnl_p):
         pass
 
 candidates.sort(key=lambda x: x[0])
+selected = []
+seen_hosts = set()
+for _, url in candidates:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        host_key = (parsed.scheme.lower(), (parsed.hostname or "").lower(), port)
+    except ValueError:
+        continue
+    if not host_key[1] or host_key in seen_hosts:
+        continue
+    seen_hosts.add(host_key)
+    selected.append(url)
+    if limit > 0 and len(selected) >= limit:
+        break
+
 with open(out_targets, "w", encoding="utf-8") as ot:
-    for _, u in candidates[:limit]:
+    for u in selected:
         ot.write(u + "\n")
 
 with open(out_qparams, "w", encoding="utf-8") as op:
@@ -1705,6 +1782,8 @@ PY
     [[ -s "$url_params_file" ]] && sort -u "$url_params_file" > "$all_params_file"
     return 0
   fi
+  head -n "$x8_wordlist_limit" "$params_wl" > "${params_wl}.limited"
+  mv -f "${params_wl}.limited" "$params_wl"
 
   kartoos_ui_tool_start "x8"
   local idx=0 succeeded=0 hard_failed=0 x8_interrupted=0 x8_timed_out=0
@@ -1725,7 +1804,7 @@ PY
     local part_out="${stage_tmp}/x8_${idx}.json"
     local x8_rc=0
     printf 'URLs: %s/%s | scanning %s\n' "$idx" "$x8_total_targets" "$target_url" > "$x8_progress"
-    kartoos_ui_tool_heartbeat "x8" "$((SECONDS - x8_started_at))" "$x8_total_timeout" "$x8_progress"
+    kartoos_ui_tool_heartbeat "x8" "$((SECONDS - x8_started_at))" "$x8_total_timeout" "$x8_progress" 0
     KARTOOS_TOOL_TIMEOUT="$x8_per_url_timeout" KARTOOS_STALL_TIMEOUT=0 KARTOOS_PROGRESS_DETAIL_FILE="$x8_progress" \
     _kartoos_run_controlled timeout -k 3 "$x8_per_url_timeout" x8 -u "$target_url" -w "$params_wl" \
       -c "$x8_conc" -d "$x8_delay_ms" --timeout 10 --disable-colors --disable-progress-bar --remove-banner --remove-empty \
@@ -1753,7 +1832,7 @@ PY
       printf '[error] %s exited with code %s\n' "$target_url" "$x8_rc" >> "$x8_errors"
     fi
     printf 'URLs: %s/%s finished; %s completed\n' "$idx" "$x8_total_targets" "$succeeded" > "$x8_progress"
-    kartoos_ui_tool_heartbeat "x8" "$((SECONDS - x8_started_at))" "$x8_total_timeout" "$x8_progress"
+    kartoos_ui_tool_heartbeat "x8" "$((SECONDS - x8_started_at))" "$x8_total_timeout" "$x8_progress" 0
   done < "$x8_targets_file"
 
   if (( ${#part_jsons[@]} > 0 )); then
@@ -1831,7 +1910,41 @@ _run_kiterunner_api() {
   fi
 
   local kr_targets="${stage_tmp}/kr_targets.txt"
-  head -n "$max_kr_hosts" "$live_http_urls" > "$kr_targets"
+  python3 - "$live_http_urls" "$kr_targets" "$max_kr_hosts" <<'PY'
+import sys, urllib.parse
+
+source, output, limit_s = sys.argv[1:4]
+limit = int(limit_s)
+seen = set()
+targets = []
+try:
+    with open(source, "r", encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            raw = line.strip()
+            if not raw:
+                continue
+            try:
+                parsed = urllib.parse.urlsplit(raw)
+                if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+                    continue
+                port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+            except ValueError:
+                continue
+            key = ((parsed.hostname or "").lower(), port)
+            if key in seen:
+                continue
+            seen.add(key)
+            target = urllib.parse.urlunsplit((parsed.scheme.lower(), parsed.netloc, "", "", ""))
+            targets.append(target)
+            if limit > 0 and len(targets) >= limit:
+                break
+except FileNotFoundError:
+    pass
+
+with open(output, "w", encoding="utf-8") as out:
+    for target in targets:
+        out.write(target + "\n")
+PY
   if [[ ! -s "$kr_targets" ]]; then
     kartoos_ui_tool_skip "kr"
     return 0
@@ -1843,13 +1956,18 @@ _run_kiterunner_api() {
 
   local kr_raw="${stage_tmp}/kr_raw.jsonl"
   local kr_rc=0
+  local kr_target_count kr_batch_count kr_run_timeout
+  kr_target_count="$(wc -l < "$kr_targets" | tr -d '[:space:]')"
+  kr_batch_count=$(( (kr_target_count + kr_hosts - 1) / kr_hosts ))
+  (( kr_batch_count > 0 )) || kr_batch_count=1
+  kr_run_timeout=$((kr_timeout * kr_batch_count))
   local kr_progress="${content_logs}/kr_progress.log"
   : > "$kr_progress"
   kartoos_ui_tool_start "kr"
   # Keep the complete recommended routes-small dataset, but use Kiterunner's
   # default phased scan so it narrows routes before probing the full corpus.
-  KARTOOS_TOOL_TIMEOUT="$kr_timeout" KARTOOS_PROGRESS_DETAIL_FILE="$kr_progress" \
-  _kartoos_run_controlled timeout -k 3 "$kr_timeout" kr scan "$kr_targets" -w "$kr_kite" \
+  KARTOOS_TOOL_TIMEOUT="$kr_run_timeout" KARTOOS_PROGRESS_DETAIL_FILE="$kr_progress" \
+  _kartoos_run_controlled timeout -k 3 "$kr_run_timeout" kr scan "$kr_targets" -w "$kr_kite" \
     -x "$kr_conn" -j "$kr_hosts" -t 3s --quarantine-threshold 10 -q -v error -o json --progress --fail-status-codes 404 \
     </dev/null > "$kr_raw" 2>"$kr_progress" || kr_rc=$?
 
@@ -2028,7 +2146,7 @@ PY
   while IFS= read -r gql_url; do
     [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && { gql_interrupted=1; break; }
     [[ -z "$gql_url" ]] && continue
-    (( idx >= max_gql_leads )) && break
+    (( max_gql_leads > 0 && idx >= max_gql_leads )) && break
     idx=$((idx + 1))
     local part_out="${stage_tmp}/gql_${idx}.json"
     local gql_rc=0

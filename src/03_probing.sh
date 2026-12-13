@@ -77,11 +77,11 @@ _seed_ips_if_missing() {
   fi
   : > "$dnsx_seed_progress"
   kartoos_ui_tool_start "dnsx-seed"
-  KARTOOS_TOOL_TIMEOUT="$dnsx_seed_timeout" KARTOOS_PROGRESS_FILES="${dnsx_jsonl}|${dnsx_seed_progress}" \
-  KARTOOS_PROGRESS_DETAIL_FILE="$dnsx_seed_progress" \
   # Seed hosts come from passive discovery, so wildcard detection would add
   # extra queries without improving the address map.
-  KARTOOS_STALL_TIMEOUT=60 kartoos_run_tool dnsx -l "$seed_hosts" -a -aaaa -cname -cdn -resp -j \
+  KARTOOS_TOOL_TIMEOUT="$dnsx_seed_timeout" KARTOOS_PROGRESS_FILES="${dnsx_jsonl}|${dnsx_seed_progress}" \
+  KARTOOS_PROGRESS_DETAIL_FILE="$dnsx_seed_progress" KARTOOS_STALL_TIMEOUT=60 \
+    kartoos_run_tool dnsx -l "$seed_hosts" -a -aaaa -cname -cdn -resp -j \
     -r "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" -silent -stats -nc -duc -t "$dnsx_seed_threads" -rl "$dnsx_seed_rate" \
     -retry "$dnsx_seed_retries" -timeout "$dnsx_seed_query_timeout" -o "$dnsx_jsonl" >/dev/null 2>"$dnsx_seed_progress" || dx_rc=$?
   if [[ -s "$dnsx_seed_progress" ]]; then

@@ -339,6 +339,7 @@ _kartoos_ui_update_parallel_line() {
 
 kartoos_ui_tool_heartbeat() {
   local tool="$1" elapsed_s="${2:-0}" limit_s="${3:-0}" mins secs elapsed limit_text=""
+  local log_detail="${5:-1}"
   local progress_detail=""
   [[ "$elapsed_s" =~ ^[0-9]+$ ]] || elapsed_s=0
   [[ "$limit_s" =~ ^[0-9]+$ ]] || limit_s=0
@@ -369,7 +370,9 @@ kartoos_ui_tool_heartbeat() {
   else
     printf '%s%s%s\n' "$KARTOOS_CLR_CYAN" "$text" "$KARTOOS_CLR_RESET"
   fi
-  _kartoos_append_log "$text"
+  if [[ "$log_detail" != "0" ]]; then
+    _kartoos_append_log "$text"
+  fi
 }
 
 kartoos_ui_tool_watchdog() {
@@ -691,9 +694,8 @@ EOF
     [[ -n "$out_disp" ]] && _kartoos_banner_wrap_kv "Output" "$out_disp" ""
   fi
   printf '%s╚════════════════════════════════════════════════════════════════════╝%s\n' "$KARTOOS_CLR_CYAN" "$KARTOOS_CLR_RESET"
-  printf '%s  Tip: Ctrl+C skips current tool(s)  |  Ctrl+P pauses/resumes scan\n' "$KARTOOS_CLR_YELLOW"
-  printf '       Ctrl+C twice within 2s aborts | Max 3 commands at once (2 low-bandwidth)\n'
-  printf '       Modules run one by one%s\n' "$KARTOOS_CLR_RESET"
+  printf '%s  Controls: Ctrl+C skips | Ctrl+C twice aborts | Ctrl+P pauses/resumes%s\n' "$KARTOOS_CLR_YELLOW" "$KARTOOS_CLR_RESET"
+  printf '  Parallel commands: up to 3 (2 with --low-bandwidth)\n'
 }
 
 print_kartoos_help() {

@@ -63,7 +63,7 @@ _cleanup_05_httpx() {
 trap _cleanup_05_httpx EXIT
 
 # Mode calibration for post-crawl httpx verification
-max_probe_targets=10000
+max_probe_targets=0
 httpx_threads=60
 httpx_rate_limit=150
 httpx_req_timeout=8
@@ -71,21 +71,21 @@ httpx_cmd_timeout=480
 
 case "$KARTOOS_MODE" in
   quick)
-    max_probe_targets=2000
+    max_probe_targets=0
     httpx_threads=60
     httpx_rate_limit=150
     httpx_req_timeout=6
     httpx_cmd_timeout=240
     ;;
   standard)
-    max_probe_targets=10000
+    max_probe_targets=0
     httpx_threads=60
     httpx_rate_limit=150
     httpx_req_timeout=8
     httpx_cmd_timeout=480
     ;;
   deep)
-    max_probe_targets=50000
+    max_probe_targets=0
     httpx_threads=60
     httpx_rate_limit=150
     httpx_req_timeout=10
@@ -94,7 +94,7 @@ case "$KARTOOS_MODE" in
 esac
 
 if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
-  max_probe_targets=500
+  max_probe_targets=0
   httpx_threads=5
   httpx_rate_limit=5
   httpx_req_timeout=6
@@ -248,7 +248,26 @@ for u in other_urls:
         break
     add_url(u)
 
-out_slice = ordered[:limit] if limit > 0 else ordered
+coverage = []
+extras = []
+covered_hosts = set()
+for url in ordered:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host_key = ((parsed.hostname or "").lower(), parsed.port or (443 if parsed.scheme.lower() == "https" else 80))
+    except ValueError:
+        continue
+    if not host_key[0]:
+        continue
+    if host_key in covered_hosts:
+        extras.append(url)
+    else:
+        covered_hosts.add(host_key)
+        coverage.append(url)
+
+# Give each host one probe before spending the remaining budget on extra paths.
+prioritized = coverage + extras
+out_slice = prioritized[:limit] if limit > 0 else prioritized
 with open(out_p, "w", encoding="utf-8") as out:
     for u in out_slice:
         out.write(u + "\n")
@@ -273,6 +292,8 @@ PY
   fi
 
   probed_count="$(wc -l < "$probe_targets" | tr -d '[:space:]')"
+  local estimated_httpx_timeout=$(( ((probed_count + httpx_rate_limit - 1) / httpx_rate_limit) * 2 + 60 ))
+  (( httpx_cmd_timeout < estimated_httpx_timeout )) && httpx_cmd_timeout="$estimated_httpx_timeout"
   local hx_rc=0
   local sanitize_rc=0
   local httpx_raw="${stage_tmp}/httpx_raw.jsonl"

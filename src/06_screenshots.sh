@@ -157,21 +157,28 @@ PY
     else
       printf '%s\n' "$target" > "$seed_hosts"
     fi
-    local seed_limit=225 seed_timeout=240
+    local seed_limit=0 seed_timeout=600
     case "$KARTOOS_MODE" in
-      quick) seed_limit=75; seed_timeout=120 ;;
-      deep) seed_limit=600; seed_timeout=360 ;;
+      quick) seed_limit=0; seed_timeout=600 ;;
+      standard) seed_limit=0; seed_timeout=900 ;;
+      deep) seed_limit=0; seed_timeout=1200 ;;
     esac
     if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
-      seed_limit=30
-      seed_timeout=180
+      seed_limit=0
+      seed_timeout=1200
     fi
-    head -n "$seed_limit" "$seed_hosts" > "${seed_hosts}.capped"
-    mv -f "${seed_hosts}.capped" "$seed_hosts"
+    if (( seed_limit > 0 )); then
+      head -n "$seed_limit" "$seed_hosts" > "${seed_hosts}.capped"
+      mv -f "${seed_hosts}.capped" "$seed_hosts"
+    fi
     local seed_httpx_rate=20
     if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
       seed_httpx_rate=5
     fi
+    local seed_host_count seed_estimated_timeout
+    seed_host_count="$(wc -l < "$seed_hosts" | tr -d '[:space:]')"
+    seed_estimated_timeout=$(( ((seed_host_count + seed_httpx_rate - 1) / seed_httpx_rate) * 2 + 60 ))
+    (( seed_timeout < seed_estimated_timeout )) && seed_timeout="$seed_estimated_timeout"
     local seed_httpx_rc=0
     local httpx_seed_progress="${shots_logs}/httpx_seed_progress.log"
     : > "$httpx_seed_progress"
@@ -201,41 +208,81 @@ PY
     fi
   fi
 
-  local max_shots=75 gw_threads=8 gw_page_timeout=15 gw_delay=1 gw_cmd_timeout=300
+  local max_shots=0 gw_threads=8 gw_page_timeout=15 gw_delay=1 gw_cmd_timeout=1800
   case "$KARTOOS_MODE" in
     quick)
-      max_shots=25
+      max_shots=0
       gw_threads=8
       gw_page_timeout=12
       gw_delay=1
-      gw_cmd_timeout=120
+      gw_cmd_timeout=900
       ;;
     standard)
-      max_shots=75
+      max_shots=0
       gw_threads=8
       gw_page_timeout=15
       gw_delay=1
-      gw_cmd_timeout=300
+      gw_cmd_timeout=1800
       ;;
     deep)
-      max_shots=200
+      max_shots=0
       gw_threads=8
       gw_page_timeout=20
       gw_delay=1
-      gw_cmd_timeout=600
+      gw_cmd_timeout=3600
       ;;
   esac
 
   if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
-    max_shots=10
+    max_shots=0
     gw_threads=1
     gw_page_timeout=10
     gw_delay=5
-    gw_cmd_timeout=180
+    gw_cmd_timeout=7200
   fi
 
   local shot_dedup="${stage_tmp}/shot_targets_dedup.txt"
-  grep -E '^https?://' "$shot_targets" 2>/dev/null | sed 's/[[:space:]]*$//' | awk '!seen[$0]++' | head -n "$max_shots" > "$shot_dedup" || true
+  python3 - "$shot_targets" "$shot_dedup" "$max_shots" <<'PY'
+import sys, urllib.parse
+
+source, output, limit_s = sys.argv[1:4]
+limit = int(limit_s)
+best = {}
+try:
+    with open(source, "r", encoding="utf-8", errors="ignore") as fh:
+        for index, line in enumerate(fh):
+            raw = line.strip()
+            if not raw:
+                continue
+            try:
+                parsed = urllib.parse.urlsplit(raw)
+                if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+                    continue
+                port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+            except ValueError:
+                continue
+            key = ((parsed.hostname or "").lower(), port)
+            root = urllib.parse.urlunsplit((parsed.scheme.lower(), parsed.netloc, "", "", ""))
+            rank = (0 if parsed.scheme.lower() == "https" else 1, index)
+            if key not in best or rank < best[key][0]:
+                best[key] = (rank, root)
+except FileNotFoundError:
+    pass
+
+targets = [row[1] for row in sorted(best.values(), key=lambda item: item[0])]
+if limit > 0:
+    targets = targets[:limit]
+with open(output, "w", encoding="utf-8") as out:
+    for url in targets:
+        out.write(url + "\n")
+PY
+
+  local shot_target_count shot_estimated_timeout
+  shot_target_count="$(wc -l < "$shot_dedup" | tr -d '[:space:]')"
+  if (( shot_target_count > 0 )); then
+    shot_estimated_timeout=$(( ((shot_target_count + gw_threads - 1) / gw_threads) * (gw_page_timeout + gw_delay + 10) ))
+    (( gw_cmd_timeout < shot_estimated_timeout )) && gw_cmd_timeout="$shot_estimated_timeout"
+  fi
 
   if [[ ! -s "$shot_dedup" ]] || ! command -v gowitness >/dev/null 2>&1; then
     kartoos_ui_tool_skip "gowitness"
@@ -256,7 +303,8 @@ PY
 
   kartoos_ui_tool_start "gowitness"
   local gw_rc=0
-  _kartoos_run_controlled timeout -k 3 "$gw_cmd_timeout" gowitness scan file -f "$shot_dedup" \
+  KARTOOS_TOOL_TIMEOUT="$gw_cmd_timeout" KARTOOS_PROGRESS_FILES="${gw_raw_jsonl}|${gw_stage_imgs}" \
+  KARTOOS_STALL_TIMEOUT=120 _kartoos_run_controlled timeout -k 3 "$gw_cmd_timeout" gowitness scan file -f "$shot_dedup" \
     --chrome-path "$chrome_bin" \
     -s "$gw_stage_imgs" \
     --screenshot-format png \
