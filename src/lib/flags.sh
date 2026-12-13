@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+# Shared pipeline state, terminal UI, target validation, and output layout.
+# Stage scripts source this once and use the same helpers for consistent logs,
+# controls, profiles, and filesystem paths.
+
 FLAGS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=src/lib/api_env.sh
 if [[ -f "${FLAGS_LIB_DIR}/api_env.sh" ]]; then
@@ -22,6 +26,8 @@ KARTOOS_CLR_YELLOW=""
 KARTOOS_CLR_CYAN=""
 
 _kartoos_setup_colors() {
+  # Keep output readable in redirected logs and honor the standard NO_COLOR
+  # setting; color is enabled only for terminals or an explicit override.
   KARTOOS_CLR_RESET=""
   KARTOOS_CLR_BOLD=""
   KARTOOS_CLR_GREEN=""
@@ -45,6 +51,7 @@ _kartoos_setup_colors() {
 _kartoos_setup_colors
 
 _kartoos_now_ms() {
+  # Return epoch milliseconds for elapsed-time and double-Ctrl+C detection.
   if [[ -n "${EPOCHREALTIME:-}" ]]; then
     local sec="${EPOCHREALTIME%.*}"
     local frac="${EPOCHREALTIME#*.}000"
@@ -55,12 +62,14 @@ _kartoos_now_ms() {
 }
 
 _kartoos_clock() {
+  # Provide a short local clock label for human-facing status lines.
   local now_clock=""
   printf -v now_clock '%(%H:%M:%S)T' -1 2>/dev/null || now_clock="$(date '+%H:%M:%S')"
   printf '%s' "$now_clock"
 }
 
 _kartoos_format_duration() {
+  # Format elapsed time from a stored start timestamp without changing it.
   local start_ms="${1:-0}"
   local end_ms
   end_ms="$(_kartoos_now_ms)"
@@ -97,6 +106,8 @@ KARTOOS_CTRL_OWNER=0
 KARTOOS_CURRENT_STAGE="${KARTOOS_CURRENT_STAGE:-unknown}"
 
 _kartoos_ui_event() {
+  # Append machine-readable state transitions for the optional dashboard; tabs
+  # and newlines are flattened to preserve one event per line.
   [[ -n "${KARTOOS_UI_EVENTS_FILE:-}" ]] || return 0
   local state="$1" name="$2" detail="${3:-}"
   detail="${detail//$'\t'/ }"
@@ -113,6 +124,7 @@ kartoos_cleanup_ctrl() {
 }
 
 _kartoos_read_sigint_ms() {
+  # Read the shared Ctrl+C timestamp from disk so sibling stage processes agree.
   if [[ -n "${KARTOOS_CTRL_DIR:-}" && -f "${KARTOOS_CTRL_DIR}/last_sigint_ms" ]]; then
     cat "${KARTOOS_CTRL_DIR}/last_sigint_ms" 2>/dev/null || printf '0'
   else
@@ -121,6 +133,7 @@ _kartoos_read_sigint_ms() {
 }
 
 _kartoos_write_sigint_ms() {
+  # Persist the latest interrupt time for the orchestrator and stage scripts.
   local ms="$1"
   KARTOOS_LAST_SIGINT_MS="$ms"
   if [[ -n "${KARTOOS_CTRL_DIR:-}" && -d "${KARTOOS_CTRL_DIR}" ]]; then
@@ -129,6 +142,8 @@ _kartoos_write_sigint_ms() {
 }
 
 _kartoos_stage_sigint() {
+  # First Ctrl+C skips the active command; a second within two seconds writes an
+  # abort marker that every controlled command observes.
   local now_ms prev_ms
   now_ms="$(_kartoos_now_ms)"
   prev_ms="$(_kartoos_read_sigint_ms)"
@@ -151,16 +166,19 @@ _kartoos_stage_sigint() {
 }
 
 kartoos_tool_was_interrupted() {
+  # Normalize the local interrupt flag and shell's conventional 130 exit code.
   local rc="${1:-0}"
   [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 || "$rc" -eq 130 ]]
 }
 
 kartoos_tool_was_timed_out() {
+  # Treat watchdog TERM escalation and GNU timeout exits as timeout outcomes.
   local rc="${1:-0}"
   [[ "$rc" -eq 124 || "$rc" -eq 137 ]]
 }
 
 _kartoos_append_log() {
+  # Add a timestamp to persistent run.log while keeping stdout status concise.
   if [[ -n "${KARTOOS_LOG_FILE:-}" && -w "${KARTOOS_LOG_FILE}" ]]; then
     local clock_now
     clock_now="$(_kartoos_clock)"
@@ -169,6 +187,7 @@ _kartoos_append_log() {
 }
 
 _kartoos_prune_empty_files() {
+  # Remove only zero-byte placeholders from completed stage output directories.
   local output_dir
   for output_dir in "$@"; do
     [[ -d "$output_dir" ]] || continue
@@ -177,6 +196,7 @@ _kartoos_prune_empty_files() {
 }
 
 kartoos_log() {
+  # Emit a component-tagged message and mirror it into the timestamped log.
   local component="$1"
   shift
   local line
@@ -190,6 +210,8 @@ kartoos_log() {
 }
 
 kartoos_ui_module_start() {
+  # Record the module transition and draw its section header unless dashboard
+  # mode is consuming only structured events.
   local module_name="$1"
   local detail="${2:-}"
   _kartoos_ui_event running "$module_name" "$detail"
@@ -215,6 +237,7 @@ kartoos_ui_module_start() {
 }
 
 kartoos_ui_module_done() {
+  # Close a module or whole-pipeline row with elapsed time and a success event.
   local module_name="$1"
   local detail="${2:-}"
   _kartoos_ui_event completed "$module_name" "$detail"
@@ -241,6 +264,7 @@ kartoos_ui_module_done() {
 }
 
 kartoos_ui_module_fail() {
+  # Close a module or whole-pipeline row with elapsed time and an error event.
   local module_name="$1"
   local detail="${2:-}"
   _kartoos_ui_event error "$module_name" "$detail"
@@ -265,6 +289,7 @@ kartoos_ui_module_fail() {
 }
 
 kartoos_finish_stage() {
+  # Convert a stage's collected failures into one consistent final status.
   local stage_name="$1" detail="${2:-}" failures="${3:-0}"
   if [[ ! "$failures" =~ ^[0-9]+$ ]]; then
     printf 'Error: invalid failure count for stage %s.\n' "$stage_name" >&2
@@ -281,6 +306,7 @@ kartoos_finish_stage() {
 }
 
 kartoos_ui_module_skip() {
+  # Record intentional skips separately from failures in both UI and dashboard.
   local module_name="$1"
   _kartoos_ui_event skipped "$module_name"
   [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && return 0
@@ -294,6 +320,8 @@ kartoos_ui_module_skip() {
 }
 
 _kartoos_ui_finish_tool_line() {
+  # Replace the active or matching parallel row when possible, otherwise print
+  # a normal completion line for non-interactive logs.
   local color="$1"
   local text="$2"
   if _kartoos_ui_update_parallel_line "$color" "$text"; then
@@ -310,12 +338,14 @@ _kartoos_ui_finish_tool_line() {
 }
 
 kartoos_ui_parallel_reset() {
+  # Clear row bookkeeping after all commands in the current parallel group end.
   KARTOOS_UI_PARALLEL_TOOLS=()
   KARTOOS_UI_PARALLEL_ROW_COUNT=0
   KARTOOS_UI_PARALLEL_FINISHED=0
 }
 
 _kartoos_ui_update_parallel_line() {
+  # Redraw a tool's existing terminal row in place to avoid noisy repeated lines.
   local color="$1" text="$2" finish="${3:-1}" idx row move_up tool
   tool="${text:6:18}"
   tool="${tool%% *}"
@@ -338,6 +368,8 @@ _kartoos_ui_update_parallel_line() {
 }
 
 kartoos_ui_tool_heartbeat() {
+  # Refresh a long-running tool's elapsed time and append its latest useful
+  # progress-file line when the tool exposes one.
   local tool="$1" elapsed_s="${2:-0}" limit_s="${3:-0}" mins secs elapsed limit_text=""
   local log_detail="${5:-1}"
   local progress_detail=""
@@ -376,6 +408,8 @@ kartoos_ui_tool_heartbeat() {
 }
 
 kartoos_ui_tool_watchdog() {
+  # Make an idle-watchdog stop visible as a timeout event while retaining its
+  # distinct explanation from an explicit wall-clock cap.
   local tool="$1" elapsed_s="${2:-0}" idle_s="${3:-0}"
   local elapsed_m=$((elapsed_s / 60)) idle_m=$((idle_s / 60))
   local detail="no output or file progress for ${idle_m}m; stopping command after ${elapsed_m}m"
@@ -394,6 +428,8 @@ kartoos_ui_tool_watchdog() {
 }
 
 _kartoos_ui_tool_elapsed() {
+  # Retrieve and remove a tool's recorded start time so repeated runs of the
+  # same tool can be measured independently.
   local tool="$1" start_ms="" idx
   KARTOOS_UI_LAST_ELAPSED=""
   for ((idx = 0; idx + 1 < ${#KARTOOS_UI_TOOL_STARTS[@]}; idx += 2)); do
@@ -417,6 +453,7 @@ _kartoos_ui_tool_elapsed() {
 }
 
 _kartoos_ui_tool_record_start() {
+  # Store one start timestamp per tool name, replacing stale entries on reruns.
   local tool="$1" start_ms="$2" idx
   for ((idx = 0; idx + 1 < ${#KARTOOS_UI_TOOL_STARTS[@]}; idx += 2)); do
     if [[ "${KARTOOS_UI_TOOL_STARTS[$idx]}" == "$tool" ]]; then
@@ -428,6 +465,7 @@ _kartoos_ui_tool_record_start() {
 }
 
 kartoos_ui_tool_start() {
+  # Initialize timing and announce a tool run in terminal and event output.
   local tool="$1"
   _kartoos_ui_event running "$tool"
   [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && {
@@ -465,6 +503,7 @@ kartoos_ui_tool_start() {
 }
 
 kartoos_ui_tool_done() {
+  # Finish a tool row, adding elapsed time while keeping its result detail.
   local tool="$1"
   local detail="${2:-done}"
   _kartoos_ui_event completed "$tool" "$detail"
@@ -485,6 +524,7 @@ kartoos_ui_tool_done() {
 }
 
 kartoos_ui_tool_timeout() {
+  # Report an explicit command timeout and close the tool's timing record.
   local tool="$1"
   local detail="${2:-time limit reached}"
   _kartoos_ui_event timeout "$tool" "$detail"
@@ -505,6 +545,7 @@ kartoos_ui_tool_timeout() {
 }
 
 kartoos_ui_tool_fail() {
+  # Report non-timeout failures without dropping the command's exit context.
   local tool="$1"
   local detail="${2:-}"
   _kartoos_ui_event error "$tool" "$detail"
@@ -531,6 +572,7 @@ kartoos_ui_tool_fail() {
 }
 
 kartoos_ui_tool_skip() {
+  # Report a deliberate skip, such as a user interrupt or missing prerequisite.
   local tool="$1"
   local detail="${2:-}"
   _kartoos_ui_event skipped "$tool" "$detail"
@@ -549,6 +591,8 @@ kartoos_ui_tool_skip() {
 }
 
 kartoos_wait_parallel_jobs() {
+  # Own keyboard input while sibling commands run, fan pause/skip markers out
+  # to them, then wait until every PID has exited before the stage continues.
   local -a pids=("$@")
   local pid active keypress="" tty_state=""
   (( ${#pids[@]} > 0 )) || return 0
@@ -595,6 +639,7 @@ kartoos_wait_parallel_jobs() {
 }
 
 _kartoos_banner_box_line() {
+  # Keep visible banner padding aligned separately from ANSI-colored text.
   local plain="$1"
   local styled="${2:-$1}"
   local inner_w=68
@@ -608,6 +653,7 @@ _kartoos_banner_box_line() {
 }
 
 _kartoos_banner_wrap_kv() {
+  # Split long output paths or target values across fixed-width banner rows.
   local label="$1"
   local val="$2"
   local val_color="${3:-}"
@@ -638,6 +684,7 @@ _kartoos_banner_wrap_kv() {
 }
 
 print_kartoos_banner() {
+  # Show the chosen target, profile, switches, and output paths once at startup.
   local target_disp="${KARTOOS_TARGET:-}"
   local mode_disp="${KARTOOS_MODE:-standard}"
   local port_disp="enabled"
@@ -699,6 +746,7 @@ EOF
 }
 
 print_kartoos_help() {
+  # Display the bundled CLI reference so launchers and container runs stay in sync.
   local help_file="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/help.txt"
   if [[ -r "$help_file" ]]; then
     cat "$help_file"
@@ -708,6 +756,7 @@ print_kartoos_help() {
 }
 
 _kartoos_domain_mode() {
+  # Classify a Unicode/ASCII hostname before selecting its normalization path.
   local LC_ALL=C
   local domain="$1"
   local printable_ascii_re='^[!-~]+$'
@@ -737,6 +786,7 @@ _kartoos_domain_mode() {
 }
 
 _kartoos_is_valid_ascii_domain() {
+  # Validate DNS label syntax and length after IDNs have been converted to ASCII.
   local LC_ALL=C
   local domain="$1"
 
@@ -779,6 +829,7 @@ _kartoos_is_valid_ascii_domain() {
 }
 
 _kartoos_find_python() {
+  # Locate a usable Python interpreter for IDN conversion when available.
   if command -v python3 >/dev/null 2>&1; then
     printf 'python3\n'
   elif command -v python >/dev/null 2>&1 && python -c 'import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
@@ -787,6 +838,7 @@ _kartoos_find_python() {
 }
 
 _kartoos_lowercase_domain() {
+  # Normalize case and remove a trailing root dot without altering label content.
   local domain="$1"
   local KARTOOS_DOMAIN_KIND=""
   if _kartoos_domain_mode "$domain" && [[ "$KARTOOS_DOMAIN_KIND" != "idn" ]]; then
@@ -804,6 +856,8 @@ _kartoos_lowercase_domain() {
 }
 
 _kartoos_to_ascii_domain() {
+  # Convert Unicode labels to IDNA form using Python's IDNA codec, with a safe
+  # fallback for environments where Python is unavailable.
   local domain="$1"
   local KARTOOS_DOMAIN_KIND=""
   if _kartoos_domain_mode "$domain" && [[ "$KARTOOS_DOMAIN_KIND" != "idn" ]]; then
@@ -825,6 +879,7 @@ sys.stdout.write(".".join(idna_mod.ToASCII(lbl).decode("ascii").lower() for lbl 
 }
 
 is_valid_domain() {
+  # Accept ordinary DNS names and Unicode IDNs while rejecting URL/path syntax.
   local domain="$1"
   local KARTOOS_DOMAIN_KIND=""
 
@@ -934,6 +989,7 @@ elif not ASCII_TLD_RE.match(tld):
 }
 
 check_target_dns() {
+  # Fail early for a target that cannot resolve, avoiding a full empty scan.
   local target="$1"
   local lookup_host="${KARTOOS_TARGET_ASCII:-}"
   if [[ -z "$lookup_host" ]]; then
@@ -959,6 +1015,7 @@ check_target_dns() {
 }
 
 resolve_output_root() {
+  # Resolve the requested output root relative to the caller, not this library.
   if [[ -n "${KARTOOS_OUT_ROOT:-}" ]]; then
     printf '%s\n' "$KARTOOS_OUT_ROOT"
   elif [[ -d "/output" ]]; then
@@ -969,6 +1026,8 @@ resolve_output_root() {
 }
 
 init_kartoos_output_tree() {
+  # Create a timestamped per-target run tree and export stable paths consumed by
+  # every stage, including summary and log locations.
   local target="$1"
   local no_vuln="$2"
   local mode="${3:-${KARTOOS_MODE:-standard}}"
@@ -1072,6 +1131,8 @@ init_kartoos_output_tree() {
 }
 
 parse_kartoos_flags() {
+  # Parse profile/switch arguments, validate their combinations, and normalize
+  # the one authorized target before any output or network activity starts.
   KARTOOS_TARGET=""
   KARTOOS_MODE="standard"
   KARTOOS_NO_VULN=0
@@ -1152,6 +1213,8 @@ parse_kartoos_flags() {
 }
 
 init_kartoos_stage() {
+  # Load shared run state for a standalone stage invocation as well as the full
+  # orchestrator path, then prepare that stage's result and log directories.
   local stage_name="$1"
   local stage_desc="$2"
   shift 2

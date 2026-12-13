@@ -7,6 +7,9 @@ source "${SCRIPT_DIR}/lib/flags.sh"
 
 init_kartoos_stage "06_screenshots" "Web screenshots (gowitness)" "$@" || exit $?
 
+# Gather verified web origins across the pipeline, capture one root page per
+# host/port, and retain screenshots with their matching metadata.
+
 if [[ "$KARTOOS_NO_SCREENSHOTS" -eq 1 ]]; then
   if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
     kartoos_ui_module_skip "06_screenshots"
@@ -57,6 +60,8 @@ _cleanup_06_screenshots() {
 trap _cleanup_06_screenshots EXIT
 
 _run_screenshots() {
+  # Merge live URLs, alternate web ports, and verified vhosts before reducing
+  # duplicates to one representative origin for each host and port.
   local shot_targets="${stage_tmp}/shot_targets.txt"
   : > "$shot_targets"
 

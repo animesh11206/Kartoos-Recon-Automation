@@ -7,6 +7,9 @@ source "${SCRIPT_DIR}/lib/flags.sh"
 
 init_kartoos_stage "03_probing" "Port scanning & service discovery" "$@" || exit $?
 
+# Map names to IPs when needed, discover open ports broadly with Naabu, then
+# run Nmap against the hosts and ports Naabu actually reported.
+
 target="${KARTOOS_TARGET_ASCII:-$KARTOOS_TARGET}"
 scans_dir="$KARTOOS_STAGE_DIR"
 scans_hosts="${scans_dir}/hosts"
@@ -48,6 +51,8 @@ _cleanup_03_probing() {
 trap _cleanup_03_probing EXIT
 
 _seed_ips_if_missing() {
+  # Reuse Stage 2's IP inventory; resolve names only when the shared map is
+  # missing so normal runs avoid repeating DNS traffic.
   if [[ -s "$ips_file" ]]; then
     return 0
   fi
@@ -134,6 +139,8 @@ _seed_ips_if_missing() {
 }
 
 _parse_nmap_xml_services() {
+  # Parse complete host/service blocks from each XML file, tolerate truncated
+  # partial files, and publish both normalized summaries and JSONL records.
   local -a xml_files=("$@")
   python3 - "$services_map" "$nmap_jsonl" "${xml_files[@]}" <<'PY'
 import json, re, sys, xml.etree.ElementTree as ET
@@ -242,6 +249,8 @@ PY
 }
 
 _run_port_and_service_scan() {
+  # Group hosts by address family and open-port set so compatible Nmap targets
+  # can share one command without dropping any hosts or discovered ports.
   if [[ "$KARTOOS_NO_PORTSCAN" -eq 1 ]]; then
     kartoos_ui_tool_skip "naabu"
     kartoos_ui_tool_skip "nmap"
@@ -484,6 +493,8 @@ _run_port_and_service_scan() {
 }
 
 _partition_scans_by_host() {
+  # Split consolidated port and service results into per-host artifacts while
+  # keeping the stage-wide files as the aggregate view.
   if [[ ! -s "$naabu_ports" && ! -s "$services_map" ]]; then
     return 0
   fi

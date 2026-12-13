@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Host launcher: validate arguments, prepare the writable result tree, then
+# start the prebuilt image with the user's terminal and API environment attached.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/src/lib/flags.sh"
 
@@ -9,6 +11,8 @@ export MSYS_NO_PATHCONV=1
 
 out_dir=""
 scan_args=()
+# Remove launcher-only output options while preserving scan flags for the
+# container-side parser; the output path is mounted at /output below.
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
@@ -48,6 +52,7 @@ done
 
 parse_kartoos_flags "${scan_args[@]}" || exit $?
 
+# Check Docker and the image before creating any host output artifacts.
 if ! command -v docker >/dev/null 2>&1; then
   printf 'Error: Docker is not installed or not available on PATH.\n' >&2
   exit 127
@@ -80,6 +85,7 @@ if ! mkdir -p "$out_dir"; then
 fi
 
 abs_out_dir="$(cd "$out_dir" && pwd)"
+# Verify the resolved host path accepts writes before passing it into Docker.
 probe_file="${abs_out_dir}/.kartoos_write_test.$$"
 if ! : > "$probe_file" 2>/dev/null; then
   printf 'Error: Output directory "%s" is not writable.\n' "$abs_out_dir" >&2
@@ -98,6 +104,8 @@ if [[ "$run_timestamp" == *N ]]; then
   run_timestamp="${run_timestamp%.*}.$$"
 fi
 create_args=("$abs_out_dir" "$KARTOOS_TARGET" --timestamp "$run_timestamp")
+# Pre-create a run directory using the same UTC timestamp that the container
+# receives, so the host and container report the same result location.
 [[ "$KARTOOS_MODE" == "quick" ]] && create_args+=(--quick)
 [[ "$KARTOOS_MODE" == "deep" ]] && create_args+=(--deep)
 [[ "$KARTOOS_NO_VULN" -eq 1 ]] && create_args+=(--no-vuln)
@@ -110,6 +118,8 @@ if ! bash "$create_script" "${create_args[@]}"; then
 fi
 
 docker_args=(run --rm --detach-keys=ctrl-])
+# Preserve interactive controls when attached to a terminal; piped invocations
+# keep stdin only when Docker needs it and never request a pseudo-terminal.
 if [[ -t 0 && -t 1 ]]; then
   docker_args+=(-it)
 elif [[ ! -t 0 ]]; then

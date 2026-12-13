@@ -7,6 +7,9 @@ source "${SCRIPT_DIR}/lib/flags.sh"
 
 init_kartoos_stage "05_httpx" "Live HTTP probing & tech fingerprinting (httpx)" "$@" || exit $?
 
+# Combine targets from earlier stages, probe the full retained URL set, and
+# produce normalized live-host, status, and technology summaries.
+
 target="${KARTOOS_TARGET_ASCII:-$KARTOOS_TARGET}"
 httpx_dir="$KARTOOS_STAGE_DIR"
 httpx_hosts="${httpx_dir}/hosts"
@@ -102,6 +105,8 @@ if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
 fi
 
 _run_stage5_httpx() {
+  # Merge discovery, service, crawl, API, and vhost targets; order one baseline
+  # URL per host before extra paths so broad coverage comes first.
   local probe_targets="${stage_tmp}/probe_targets.txt"
   : > "$probe_targets"
 

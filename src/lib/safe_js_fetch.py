@@ -12,17 +12,21 @@ import urllib.parse
 import urllib.request
 
 
+# Bound both remote response size and the time spent on a single network fetch.
 MAX_BYTES = 10 * 1024 * 1024
 HTTP_TIMEOUT_SECONDS = 12
 USER_AGENT = "Kartoos-Recon-Automation/1.0"
 
 
 class UnsafeRedirect(Exception):
+    """Raised when a redirect would leave the authorized target scope."""
+
     def __init__(self, host):
         self.host = host or "unknown"
 
 
 def parse_host(url):
+    """Return a normalized HTTP(S) hostname, rejecting malformed or credentialed URLs."""
     try:
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme.lower() not in ("http", "https"):
@@ -35,6 +39,7 @@ def parse_host(url):
 
 
 def load_scope(path):
+    """Load known discovered hosts; a missing scope file leaves target checks active."""
     scope = set()
     try:
         with open(path, "r", encoding="utf-8", errors="ignore") as fh:
@@ -48,6 +53,7 @@ def load_scope(path):
 
 
 def host_in_scope(host, scope, target):
+    """Allow an explicitly discovered host or any proper subdomain of target."""
     if not host:
         return False
     host = host.rstrip(".").lower()
@@ -56,15 +62,19 @@ def host_in_scope(host, scope, target):
 
 
 class ScopeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Check each redirect before urllib opens a destination connection."""
+
     max_redirections = 5
     max_repeats = 3
 
     def __init__(self, scope, target):
+        """Keep the host allowlist available to every redirect decision."""
         super().__init__()
         self.scope = scope
         self.target = target
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """Resolve relative locations and block off-scope destinations."""
         next_url = urllib.parse.urljoin(req.full_url, newurl)
         next_host = parse_host(next_url)
         if not host_in_scope(next_host, self.scope, self.target):
@@ -73,6 +83,7 @@ class ScopeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def looks_like_html(body):
+    """Reject HTML error/login pages even when their server claims JavaScript."""
     prefix = body[:4096].decode("utf-8-sig", errors="ignore").lstrip()
     # Skip leading HTML comments before looking for a document marker.
     while prefix.startswith("<!--"):
@@ -86,6 +97,9 @@ def looks_like_html(body):
 
 
 def fetch(url, scope_path, target, output_path):
+    """Fetch an in-scope script, validate its response, then atomically publish it."""
+    # A temporary sibling file prevents partial downloads from looking like
+    # completed JavaScript artifacts when the process is interrupted.
     target = target.rstrip(".").lower()
     scope = load_scope(scope_path)
     initial_host = parse_host(url)
@@ -177,6 +191,7 @@ def fetch(url, scope_path, target, output_path):
 
 
 def main(argv):
+    """Validate positional arguments and return the fetcher's status code."""
     if len(argv) != 5:
         print("usage: safe_js_fetch.py URL SCOPE_FILE TARGET OUTPUT_FILE", file=sys.stderr)
         return 2

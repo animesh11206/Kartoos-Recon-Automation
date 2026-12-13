@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Host-side output initializer used by launchers and direct setup commands.
+# It validates the target, then creates the same timestamped directory layout
+# that the container expects to populate.
 print_usage() {
   cat <<'EOF'
 Usage:
@@ -13,6 +16,8 @@ EOF
 }
 
 _kartoos_domain_mode() {
+  # Select ASCII, Punycode, or Unicode validation after rejecting whitespace
+  # and empty labels that would make later normalization ambiguous.
   local LC_ALL=C
   local domain="$1"
   local printable_ascii_re='^[!-~]+$'
@@ -42,6 +47,7 @@ _kartoos_domain_mode() {
 }
 
 _kartoos_is_valid_ascii_domain() {
+  # Enforce DNS total/label lengths, label punctuation, and top-level label form.
   local LC_ALL=C
   local domain="$1"
 
@@ -82,6 +88,8 @@ _kartoos_is_valid_ascii_domain() {
 }
 
 is_valid_domain() {
+  # Accept ordinary ASCII and valid IDNs, using Python's IDNA codec for the
+  # Unicode-to-ASCII equivalence check when Python is available.
   local domain="$1"
   local KARTOOS_DOMAIN_KIND=""
 
@@ -194,6 +202,7 @@ elif not ASCII_TLD_RE.match(tld):
   return 1
 }
 
+# Parse all output-only flags before constructing paths from the target.
 out_root=""
 target=""
 mode="standard"
@@ -328,10 +337,13 @@ elif [[ ! "$timestamp" =~ ^[A-Za-z0-9_.-]+$ || "$timestamp" == *..* ]]; then
   exit 1
 fi
 
+# Mirror the container's timestamped run tree on the host filesystem.
 run_dir="${out_root}/${target}/${timestamp}"
 recon_dir="${run_dir}/recon"
 js_dir="${run_dir}/javascript"
 
+# Keep this inventory aligned with stage output paths; optional sections are
+# omitted when the corresponding scan is disabled.
 dirs=(
   "${recon_dir}/01-subdomains"
   "${recon_dir}/01-subdomains/logs"

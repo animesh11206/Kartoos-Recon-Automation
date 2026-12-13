@@ -9,6 +9,7 @@ from pathlib import Path
 
 
 def clean_val(name: str) -> str:
+    """Read one environment value and strip surrounding whitespace or quotes."""
     raw = os.environ.get(name, "").strip()
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
         raw = raw[1:-1].strip()
@@ -16,12 +17,14 @@ def clean_val(name: str) -> str:
 
 
 def split_csv(val: str) -> list[str]:
+    """Turn comma-separated credential lists into trimmed nonempty entries."""
     if not val:
         return []
     return [part.strip() for part in val.split(",") if part.strip()]
 
 
 def first_nonempty(*names: str) -> str:
+    """Apply the documented environment-variable precedence for one setting."""
     for name in names:
         val = clean_val(name)
         if val:
@@ -30,6 +33,7 @@ def first_nonempty(*names: str) -> str:
 
 
 def split_pair(val: str) -> tuple[str, str]:
+    """Split a username/key pair once, preserving colons in the second value."""
     if ":" not in val:
         return ("", "")
     left, right = val.split(":", 1)
@@ -37,6 +41,7 @@ def split_pair(val: str) -> tuple[str, str]:
 
 
 def write_secure(path: Path, content: str) -> None:
+    """Write a generated config with owner-only permissions where supported."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8", newline="\n")
     try:
@@ -46,6 +51,7 @@ def write_secure(path: Path, content: str) -> None:
 
 
 def resolve_pair(override_env: str, left_envs: tuple[str, ...], right_envs: tuple[str, ...]) -> list[str]:
+    """Prefer a complete provider override, otherwise combine separate fields."""
     override_vals = split_csv(clean_val(override_env)) if override_env else []
     if override_vals:
         return override_vals
@@ -57,6 +63,7 @@ def resolve_pair(override_env: str, left_envs: tuple[str, ...], right_envs: tupl
 
 
 def render_subfinder(out_path: Path) -> int:
+    """Render Subfinder's provider map from canonical, legacy, and tool-specific keys."""
     providers: dict[str, list[str]] = {}
 
     single_map = {
@@ -124,6 +131,7 @@ def render_subfinder(out_path: Path) -> int:
 
 
 def render_amass(datasources_path: Path, config_path: Path) -> int:
+    """Render Amass datasource credentials plus a config pointing to that file."""
     datasources: list[tuple[str, dict[str, dict[str, str]]]] = []
 
     single_key_sources = [
@@ -257,6 +265,7 @@ def render_amass(datasources_path: Path, config_path: Path) -> int:
 
 
 def render_gau(out_path: Path) -> int:
+    """Create a restrained GAU config and add URLScan credentials when present."""
     urlscan_key = first_nonempty("URLSCAN_API_KEY", "GAU_URLSCAN_API_KEY")
     lines = [
         "# Managed by Kartoos from api.env",
@@ -281,6 +290,7 @@ def render_gau(out_path: Path) -> int:
 
 
 def render_github_tokens(out_path: Path) -> int:
+    """Write one token per line for tools that accept a token file."""
     tokens = split_csv(first_nonempty("GITHUB_TOKEN"))
     if not tokens:
         if out_path.exists():
@@ -291,6 +301,7 @@ def render_github_tokens(out_path: Path) -> int:
 
 
 def render_interactsh_configs(nuclei_path: Path, interactsh_path: Path) -> tuple[int, int]:
+    """Keep Nuclei and Interactsh client settings aligned from the same keys."""
     server = first_nonempty("INTERACTSH_SERVER", "NUCLEI_INTERACTSH_SERVER")
     token = first_nonempty("INTERACTSH_TOKEN", "NUCLEI_INTERACTSH_TOKEN")
     if not (server or token):
@@ -314,6 +325,9 @@ def render_interactsh_configs(nuclei_path: Path, interactsh_path: Path) -> tuple
 
 
 def main() -> int:
+    """Create all per-run configs and print counts without exposing credential data."""
+    # The counts help the shell report which providers were wired while keeping
+    # the generated secrets confined to the private temporary output directory.
     parser = argparse.ArgumentParser(description="Render Kartoos temp API config files.")
     parser.add_argument("--out-dir", default=os.environ.get("KARTOOS_API_TMP_DIR", ""), help="Directory for temp config files.")
     args = parser.parse_args()

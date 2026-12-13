@@ -1,5 +1,7 @@
 $ErrorActionPreference = "Stop"
 
+# Create the launcher-side directory tree before Docker starts, so bind mounts
+# always point at an existing host directory and share the run timestamp.
 function Show-CreateOutputUsage {
     @"
 Usage:
@@ -12,12 +14,16 @@ When <target> is omitted, only ensures <output_root> exists and is writable.
 }
 
 function Test-IdnLabelChars {
+    # Check Unicode category and UTF-16 validity before letting IdnMapping
+    # convert the label; this mirrors validation in the container CLI.
     param([string]$Label)
 
     if ([string]::IsNullOrEmpty($Label) -or $Label.StartsWith('-') -or $Label.EndsWith('-')) {
         return $false
     }
 
+    # Letters, combining marks after the first code point, and decimal digits
+    # are valid IDN content; punctuation is limited to DNS hyphen rules.
     $allowedCats = @(
         [System.Globalization.UnicodeCategory]::UppercaseLetter,
         [System.Globalization.UnicodeCategory]::LowercaseLetter,
@@ -34,6 +40,8 @@ function Test-IdnLabelChars {
         [System.Globalization.UnicodeCategory]::EnclosingMark
     )
 
+    # PowerShell strings use UTF-16, so supplementary code points must consume
+    # a valid surrogate pair as one Unicode character.
     for ($i = 0; $i -lt $Label.Length; ) {
         $ch = $Label[$i]
         $step = 1
@@ -68,6 +76,7 @@ function Test-IdnLabelChars {
 }
 
 function Test-ValidDomain {
+    # Validate DNS syntax, IDN round trips, and TLD rules for host-side setup.
     param([string]$Domain)
 
     if ([string]::IsNullOrEmpty($Domain)) {
@@ -98,6 +107,8 @@ function Test-ValidDomain {
     $decodedTld = ''
     $asciiLabelRegex = '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'
 
+    # Normalize every label to ASCII for DNS length checks, then round-trip
+    # Punycode/Unicode labels to reject noncanonical or invalid encodings.
     for ($idx = 0; $idx -lt $labels.Count; $idx++) {
         $label = $labels[$idx]
         if ([string]::IsNullOrEmpty($label)) {
@@ -171,6 +182,8 @@ function Test-ValidDomain {
         return $false
     }
 
+    # ASCII TLDs must be letters; an IDN TLD must decode to at least one
+    # Unicode letter rather than only digits or combining marks.
     $tld = $asciiLabels[$asciiLabels.Count - 1]
     if ($tld.StartsWith('xn--')) {
         if ([string]::IsNullOrEmpty($decodedTld)) {
@@ -211,6 +224,8 @@ $NoPortscan = $false
 $NoScreenshots = $false
 $Timestamp = if ($env:KARTOOS_RUN_TIMESTAMP) { $env:KARTOOS_RUN_TIMESTAMP } else { $null }
 
+# Parse output setup options independently from scan arguments; this helper is
+# also useful on its own when a user only wants to prepare an output root.
 for ($i = 0; $i -lt $args.Count; $i++) {
     $arg = [string]$args[$i]
     switch -Regex ($arg) {
@@ -312,6 +327,7 @@ if (-not (Test-Path -LiteralPath $AbsOutRoot -PathType Container)) {
 }
 
 # When invoked with only <output_root>, preparing the root directory is enough.
+# Without a target, setup stops after making the requested root writable.
 if ([string]::IsNullOrEmpty($Target)) {
     exit 0
 }
@@ -330,6 +346,8 @@ if ([string]::IsNullOrWhiteSpace($Timestamp)) {
     exit 1
 }
 
+# Relative paths are centralized here so the Linux and Windows launchers create
+# equivalent trees for all stages and optional outputs.
 $RunDir = Join-Path (Join-Path $AbsOutRoot $Target) $Timestamp
 
 $RelDirs = @(

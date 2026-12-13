@@ -1,14 +1,20 @@
 $ErrorActionPreference = "Stop"
 
+# Windows host launcher: validate the Unicode target, prepare the host output
+# directory, then forward scan arguments to the container entrypoint.
 $Image = if ($env:KARTOOS_IMAGE) { $env:KARTOOS_IMAGE } else { "kartoos:latest" }
 
 function Test-IdnLabelChars {
+    # IDNs must contain valid Unicode letter/mark/digit categories; leading
+    # combining marks and malformed UTF-16 surrogate pairs are rejected.
     param([string]$Label)
 
     if ([string]::IsNullOrEmpty($Label) -or $Label.StartsWith('-') -or $Label.EndsWith('-')) {
         return $false
     }
 
+    # Letters, combining marks after the first code point, and decimal digits
+    # are valid IDN content; punctuation is limited to the DNS hyphen rules.
     $allowedCats = @(
         [System.Globalization.UnicodeCategory]::UppercaseLetter,
         [System.Globalization.UnicodeCategory]::LowercaseLetter,
@@ -25,6 +31,8 @@ function Test-IdnLabelChars {
         [System.Globalization.UnicodeCategory]::EnclosingMark
     )
 
+    # PowerShell strings use UTF-16, so supplementary code points must consume
+    # a valid surrogate pair as one Unicode character.
     for ($i = 0; $i -lt $Label.Length; ) {
         $ch = $Label[$i]
         $step = 1
@@ -59,6 +67,8 @@ function Test-IdnLabelChars {
 }
 
 function Test-ValidDomain {
+    # Convert each IDN label with STD3 rules and validate DNS limits before any
+    # output directory is created or scan request is sent.
     param([string]$Domain)
 
     if ([string]::IsNullOrEmpty($Domain)) {
@@ -89,6 +99,8 @@ function Test-ValidDomain {
     $decodedTld = ''
     $asciiLabelRegex = '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'
 
+    # Normalize every label to ASCII for DNS length checks, then round-trip
+    # Punycode/Unicode labels to reject noncanonical or invalid encodings.
     for ($idx = 0; $idx -lt $labels.Count; $idx++) {
         $label = $labels[$idx]
         if ([string]::IsNullOrEmpty($label)) {
@@ -162,6 +174,8 @@ function Test-ValidDomain {
         return $false
     }
 
+    # ASCII TLDs must be letters; an IDN TLD must decode to at least one
+    # Unicode letter rather than only digits or combining marks.
     $tld = $asciiLabels[$asciiLabels.Count - 1]
     if ($tld.StartsWith('xn--')) {
         if ([string]::IsNullOrEmpty($decodedTld)) {
@@ -205,6 +219,8 @@ $LowBandwidth = $false
 $BadHostArgs = $false
 $ForwardArgs = @()
 
+# Strip host-only options and retain the scan arguments for Docker. This lets
+# -o choose a Windows folder without teaching the Linux container that path.
 for ($i = 0; $i -lt $args.Count; $i++) {
     $arg = [string]$args[$i]
     switch -Regex ($arg) {
@@ -304,6 +320,7 @@ if ($HasHelp) {
     exit 0
 }
 
+# Reject invalid targets and unavailable Docker/image conditions up front.
 if ($BadHostArgs) {
     [Console]::Error.WriteLine("Error: Conflicting, unknown, or extra arguments. Run kartoos.ps1 --help for usage.")
     exit 2
@@ -360,6 +377,8 @@ try {
     exit 2
 }
 
+# A short-lived probe distinguishes a valid directory path from one that the
+# current user cannot actually mount and write.
 if (Test-Path -LiteralPath $AbsOutDir -PathType Leaf) {
     [Console]::Error.WriteLine("Error: Output path `"$AbsOutDir`" exists and is not a directory.")
     exit 1
@@ -384,6 +403,7 @@ if (-not (Test-Path -LiteralPath $CreateScript -PathType Leaf)) {
 }
 
 $RunTimestamp = [DateTime]::UtcNow.ToString('yyyy-MM-dd_HH-mm-ss.fffffff')
+# Build the matching host tree with the timestamp that is passed into Docker.
 $CreateArgs = @($AbsOutDir, $Target, "--timestamp", $RunTimestamp)
 if ($Mode -eq "quick") {
     $CreateArgs += "--quick"
@@ -413,6 +433,8 @@ if ($ChildExit -ne 0) {
 
 $DockerArgs += @("-v", "${AbsOutDir}:/output", "-e", "KARTOOS_HOST_OUT=$AbsOutDir", "-e", "KARTOOS_RUN_TIMESTAMP=$RunTimestamp")
 
+# Docker reads API keys from the optional dotenv file; only its path is passed,
+# while per-tool config files are rendered privately inside the container.
 $EnvFile = Join-Path $PSScriptRoot "api.env"
 if (Test-Path -LiteralPath $EnvFile) {
     $DockerArgs += @("--env-file", $EnvFile)

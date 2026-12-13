@@ -23,6 +23,7 @@ URL_FIELDS = {"url", "input", "finalurl", "location", "redirect", "redirecturl",
 
 
 def redact_url(value):
+    """Keep a URL's structure while masking known secret-bearing query values."""
     try:
         parts = urllib.parse.urlsplit(value)
     except (TypeError, ValueError):
@@ -39,6 +40,7 @@ def redact_url(value):
 
 
 def sanitize_cookies(cookies):
+    """Remove cookie values from the list and mapping shapes used by scanners."""
     if isinstance(cookies, list):
         for cookie in cookies:
             if isinstance(cookie, dict):
@@ -52,6 +54,7 @@ def sanitize_cookies(cookies):
 
 
 def sanitize_headers(headers):
+    """Mask authorization and API key headers in either common JSON shape."""
     if isinstance(headers, list):
         for header in headers:
             if not isinstance(header, dict):
@@ -68,6 +71,7 @@ def sanitize_headers(headers):
 
 
 def sanitize_nested(value):
+    """Walk nested tool output and redact URLs, headers, cookies, and secret keys."""
     if isinstance(value, dict):
         for key, item in list(value.items()):
             normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
@@ -90,11 +94,15 @@ def sanitize_nested(value):
 
 
 def sanitize_record(record):
+    """Sanitize one parsed JSON object before it is written to disk."""
     sanitize_nested(record)
     sanitize_headers(record.get("headers"))
 
 
 def main(argv):
+    """Stream JSONL records through a temporary file, then atomically replace output."""
+    # Rewriting through a sibling temp file avoids leaving a half-sanitized
+    # destination if input parsing or disk I/O fails partway through.
     if len(argv) != 3:
         print("usage: sanitize_jsonl.py INPUT_JSONL OUTPUT_JSONL", file=sys.stderr)
         return 2

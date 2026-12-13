@@ -11,6 +11,7 @@ import urllib.request
 
 
 def read_metrics(url):
+    """Read one short-timeout snapshot from Naabu's local metrics endpoint."""
     try:
         request = urllib.request.Request(url, headers={"Accept": "application/json"})
         with urllib.request.urlopen(request, timeout=2) as response:
@@ -21,6 +22,7 @@ def read_metrics(url):
 
 
 def write_progress(path, metrics):
+    """Convert metrics into a human-readable status line using atomic replacement."""
     if not metrics:
         return
     try:
@@ -43,6 +45,9 @@ def write_progress(path, metrics):
 
 
 def main(argv):
+    """Run Naabu as a child, periodically publish metrics, and forward stop signals."""
+    # Naabu owns the scan; this wrapper only polls its localhost metrics endpoint
+    # so the outer idle watchdog sees meaningful progress during quiet scans.
     if len(argv) < 5:
         print("usage: naabu_monitor.py PROGRESS_FILE METRICS_URL INTERVAL -- COMMAND...", file=sys.stderr)
         return 2

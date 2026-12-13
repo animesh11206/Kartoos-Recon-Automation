@@ -7,6 +7,9 @@ source "${SCRIPT_DIR}/lib/flags.sh"
 
 init_kartoos_stage "02_infrastructure" "IP mapping, ASN enumeration & cloud discovery" "$@" || exit $?
 
+# Reuse Stage 1 DNS answers where possible, fill missing mappings, then derive
+# ASN ownership and likely public-cloud asset names from the discovered hosts.
+
 target="${KARTOOS_TARGET_ASCII:-$KARTOOS_TARGET}"
 infra_dir="$KARTOOS_STAGE_DIR"
 infra_logs="${infra_dir}/logs"
@@ -81,6 +84,8 @@ _cleanup_02_infrastructure() {
 trap _cleanup_02_infrastructure EXIT
 
 _run_ip_mapping() {
+  # Prefer Stage 1's structured DNS answers to avoid duplicate queries; resolve
+  # names again only when that answer file is unavailable.
   local discovery_dns_json="${sub_dir}/logs/dnsx_alive.jsonl"
   local reused_discovery=0
   local dns_input=""
@@ -264,6 +269,8 @@ PY
 }
 
 _run_asnmap() {
+  # Map discovered IPs to ASN ownership and CIDR ranges, then write normalized
+  # summaries alongside the raw structured provider output.
   local asn_targets="${stage_tmp}/asnmap_targets.txt"
   {
     printf '%s\n' "$target"
@@ -314,6 +321,8 @@ _run_asnmap() {
 }
 
 _run_cloud_enum() {
+  # Derive a compact keyword set from the target and check common cloud asset
+  # naming patterns using the current profile's worker settings.
   local kw_file="${stage_tmp}/cloud_keywords.txt"
   python3 - "$target" "$kw_file" <<'PY'
 import sys

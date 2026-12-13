@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+# Centralize credential cleanup and per-run config generation so recon tools
+# consume the same api.env values without leaving secrets in the result tree.
+
+# Canonical and compatibility environment names accepted by Kartoos and tools.
 KARTOOS_API_ENV_VARS=(
   PDCP_API_KEY
   CHAOS_KEY
@@ -53,6 +57,7 @@ KARTOOS_LEGACY_API_ENV_VARS=(
   NUCLEI_INTERACTSH_SERVER
 )
 
+# Trim whitespace and one matching quote pair commonly left by dotenv editors.
 _kartoos_clean_env_value() {
   local val="$1"
   val="${val#"${val%%[![:space:]]*}"}"
@@ -69,6 +74,8 @@ _kartoos_clean_env_value() {
 }
 
 cleanup_kartoos_api_configs() {
+  # The creating shell owns this private temp directory; child subshell exits
+  # must not delete configs that sibling commands are still using.
   local cur_pid="${BASHPID:-$$}"
   if [[ -n "${KARTOOS_API_TMP_DIR:-}" && "${KARTOOS_API_TMP_OWNER_PID:-}" == "$cur_pid" && -d "${KARTOOS_API_TMP_DIR}" ]]; then
     rm -rf -- "${KARTOOS_API_TMP_DIR}"
@@ -79,6 +86,8 @@ cleanup_kartoos_api_configs() {
 }
 
 _kartoos_register_exit_cleanup() {
+  # Chain our cleanup onto an existing EXIT trap where possible, while avoiding
+  # duplicate registration when a sourced library is initialized repeatedly.
   local cur_pid="${BASHPID:-$$}"
   if [[ "${_KARTOOS_EXIT_TRAP_PID:-}" == "$cur_pid" ]]; then
     return 0
@@ -110,6 +119,8 @@ _kartoos_register_exit_cleanup() {
 }
 
 _kartoos_has_cli_flag() {
+  # Recognize both `--flag value` and `--flag=value` so injected defaults never
+  # override an explicit option supplied by the stage command.
   local flags_csv="$1"
   shift
   local arg flag
@@ -128,6 +139,8 @@ _kartoos_has_cli_flag() {
 }
 
 init_kartoos_api_configs() {
+  # Normalize keys, bridge aliases, render only configured providers into a
+  # permission-restricted temp directory, and export paths for tool wrappers.
   if [[ "${KARTOOS_API_CONFIGS_READY:-0}" -eq 1 && -d "${KARTOOS_API_TMP_DIR:-}" ]]; then
     return 0
   fi
@@ -250,6 +263,8 @@ init_kartoos_api_configs() {
 }
 
 kartoos_tool_has_key() {
+  # Report whether a tool can authenticate with the configured key set; some
+  # providers intentionally do not count as credentials for every tool.
   local tool="$1"
   case "$tool" in
     chaos)
@@ -308,6 +323,8 @@ kartoos_tool_has_key() {
 }
 
 kartoos_api_status() {
+  # Describe which tools receive generated configs or direct environment keys
+  # without printing any secret values.
   init_kartoos_api_configs || return $?
 
   local -a configured_tools=()
@@ -335,10 +352,13 @@ kartoos_api_status() {
 KARTOOS_PAUSE_TTY_STATE=""
 
 _kartoos_has_control_tty() {
+  # A usable controlling terminal is needed for pause shortcuts; /dev/tty can
+  # exist in containers without actually being readable or writable.
   { [[ -t 0 ]] || [[ -t 1 ]] || [[ -t 2 ]]; } && [[ -r /dev/tty ]] && [[ -w /dev/tty ]]
 }
 
 _kartoos_restore_pause_tty() {
+  # Restore the user's terminal mode after temporary single-key input handling.
   if [[ -n "${KARTOOS_PAUSE_TTY_STATE:-}" && -r /dev/tty ]]; then
     stty "${KARTOOS_PAUSE_TTY_STATE}" </dev/tty 2>/dev/null || true
   fi
@@ -346,6 +366,8 @@ _kartoos_restore_pause_tty() {
 }
 
 _kartoos_stop_controlled_child() {
+  # Stop the command process group promptly, escalating to KILL only when TERM
+  # is ignored, then reap the child so its PID cannot be reused mid-watch.
   local child_pid="$1"
   if kill -0 -- "-${child_pid}" 2>/dev/null; then
     kill -TERM -- "-${child_pid}" 2>/dev/null || true
@@ -366,6 +388,9 @@ _kartoos_stop_controlled_child() {
 }
 
 _kartoos_progress_snapshot() {
+  # Build a compact activity fingerprint from watched paths. Directory changes
+  # catch new crawler artifacts; file size plus tail checksum ignores mtime-only
+  # heartbeat rewrites that would otherwise keep a stalled process alive.
   local path metadata content_sig
   [[ -n "${KARTOOS_PROGRESS_FILES:-}" ]] || return 0
   while IFS= read -r path; do
@@ -388,6 +413,8 @@ _kartoos_progress_snapshot() {
 }
 
 _kartoos_controlled_tick() {
+  # Check the idle watchdog periodically and emit a live status heartbeat. A
+  # tool is stopped only after neither its streams nor result paths progress.
   local child_pid="$1" started_at="$2" heartbeat_at="$3" check_at="$4"
   local snapshot="$5" last_progress_at="$6"
   local now="$SECONDS" new_snapshot="" idle_limit="${KARTOOS_STALL_TIMEOUT:-0}"
@@ -424,6 +451,8 @@ _kartoos_controlled_tick() {
 }
 
 _kartoos_run_controlled_inner() {
+  # Launch one command with pause/skip/abort handling, output-file discovery,
+  # heartbeat reporting, and crawler-only generous idle/wall-clock backstops.
   local tty_state="" child_pid="" key="" rc=0 paused=0 tty_interactive=0
   local command_started_at=0 heartbeat_at=0 check_at=0 last_progress_at=0 snapshot=""
   local progress_file="" fd=0 index=0 arg="" output_path=""
@@ -640,6 +669,8 @@ _kartoos_run_controlled_inner() {
 }
 
 _kartoos_run_controlled() {
+  # Limit aggregate external-command concurrency with atomic directory slots;
+  # this keeps parallel stages from exceeding the network and process budget.
   local slot_dir="" slots_dir="" rc=0 slot waiting_reported=0 active_tool="${KARTOOS_ACTIVE_TOOL:-command}"
   local max_commands=3
   [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]] && max_commands=2
@@ -688,6 +719,8 @@ _kartoos_run_controlled() {
 }
 
 kartoos_run_tool() {
+  # Public tool adapter: initialize API wiring, add tool-specific config paths,
+  # then route execution through the shared command controls.
   if [[ $# -lt 1 ]]; then
     printf 'Error: kartoos_run_tool requires a tool name.\n' >&2
     return 1

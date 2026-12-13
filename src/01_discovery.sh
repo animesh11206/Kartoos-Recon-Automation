@@ -7,6 +7,9 @@ source "${SCRIPT_DIR}/lib/flags.sh"
 
 init_kartoos_stage "01_discovery" "Subdomain discovery" "$@" || exit $?
 
+# Discovery merges passive sources and DNS-generated names into one canonical
+# inventory, then adds DNS answers and HTTP liveness for downstream stages.
+
 target="${KARTOOS_TARGET_ASCII:-$KARTOOS_TARGET}"
 target_re="$(printf '%s' "$target" | sed 's/[.[\*^$()+?{}|]/\\&/g')"
 sub_dir="$KARTOOS_STAGE_DIR"
@@ -164,6 +167,8 @@ if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
 fi
 
 stage_tmp="$(mktemp -d)"
+# Join any parallel provider jobs before deleting their scratch files; this
+# keeps partial results available when a user skips or aborts the stage.
 _cleanup_01_discovery() {
   local pid
   _kartoos_restore_pause_tty
@@ -186,12 +191,15 @@ _cleanup_01_discovery() {
 trap _cleanup_01_discovery EXIT
 
 _normalize_subs() {
+  # Canonicalize provider formats and accept only DNS labels beneath the target.
   tr '[:upper:]' '[:lower:]' \
     | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/^\*\.//; s/\.$//' \
     | grep -E "^([a-z0-9-]+\.)*${target_re}$" || true
 }
 
 _merge_subs_file() {
+  # Normalize and deduplicate one source, then add only unseen names to the
+  # shared inventory while preserving the source's found/new counts.
   local src_file="$1"
   local label="$2"
   local norm_file="${stage_tmp}/${label}.norm"
@@ -211,6 +219,8 @@ _merge_subs_file() {
 }
 
 _run_passive_subdomains() {
+  # Run independent passive providers concurrently, merge their partial output,
+  # and keep Amass graph parsing as a separate source-specific step.
   local sf_out="${sub_logs}/subfinder.txt"
   local af_raw="${stage_tmp}/assetfinder.raw"
   local af_out="${sub_logs}/assetfinder.txt"
@@ -594,6 +604,8 @@ PY
 }
 
 _run_wordlist_bruteforce() {
+  # Trim the bundled list to the selected profile size before sending DNS
+  # queries; this bounds request volume without reducing target scope.
   local wordlist_source="${KARTOOS_WORDLISTS}/subdomain discovery.txt"
   local wordlist="${stage_tmp}/dns_bruteforce_wordlist.txt"
   local dnsx_out="${sub_logs}/dnsx_bruteforce.txt"
@@ -642,6 +654,8 @@ _run_wordlist_bruteforce() {
 }
 
 _run_alterx_permutations() {
+  # Generate permutations for every discovered name, sample candidates across
+  # AlterX's full output, then resolve the retained set.
   local alt_out="${sub_logs}/alterx.txt"
   if [[ ! -s "$all_subs" ]]; then
     kartoos_ui_tool_skip "alterx+dnsx"
@@ -758,6 +772,8 @@ PY
 }
 
 _run_dns_alive_check() {
+  # Resolve the accumulated inventory and store structured answers for later
+  # IP mapping; JSONL and stats output also signal ongoing activity.
   : > "$dns_alive_subs"
   dnsx_ok=1
 
@@ -834,6 +850,8 @@ _run_dns_alive_check() {
 }
 
 _run_http_alive_check() {
+  # Probe DNS-confirmed names under an aggregate rate limit and preserve
+  # structured HTTP results for downstream crawling and reporting.
   : > "$httpx_out"
   : > "$http_alive_subs"
 

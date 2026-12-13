@@ -7,6 +7,9 @@ source "${SCRIPT_DIR}/lib/flags.sh"
 
 init_kartoos_stage "04_crawling" "Crawling, JS/secrets, VHosts, paths & API discovery" "$@" || exit $?
 
+# Build one origin inventory, crawl every discovered web host, enrich URLs with
+# historical/JavaScript leads, and run targeted path, parameter, and API checks.
+
 target="${KARTOOS_TARGET_ASCII:-$KARTOOS_TARGET}"
 target_re="$(printf '%s' "$target" | sed 's/[.[\*^$()+?{}|]/\\&/g')"
 
@@ -364,6 +367,8 @@ x8_per_url_timeout=3600
 kr_timeout=7200
 
 _prepare_seeds() {
+  # Merge live URLs with nonstandard web ports, then derive in-scope hostnames
+  # and root origins that the crawler and fuzzers can reuse.
   # Build live HTTP base URLs from Stage 1 httpx_alive.txt AND any non-80/443 web ports from Stage 3.
   if [[ -s "$stage1_httpx" ]]; then
     grep -E '^https?://' "$stage1_httpx" | sed 's/[[:space:]]*$//; s#/$##' | awk '!seen[$0]++' > "$live_http_urls" || true
@@ -579,6 +584,8 @@ PY
 }
 
 _prepare_wordlist_clean() {
+  # Normalize a bundled dictionary into scratch storage so tools receive clean
+  # entries while the source wordlist remains untouched.
   local src="$1"
   local dst="$2"
   if [[ ! -s "$src" ]]; then
@@ -589,6 +596,8 @@ _prepare_wordlist_clean() {
 }
 
 _run_katana() {
+  # Give Katana every selected origin; its duration budget grows by host batch,
+  # and JSONL/stats output provides a signal that the crawl is still active.
   if [[ ! -s "$katana_targets" ]]; then
     kartoos_ui_tool_skip "katana"
     return 0
@@ -701,6 +710,8 @@ PY
 }
 
 _run_historical_urls() {
+  # Query passive URL archives, filter results to target scope, and add the
+  # resulting historical paths to the same stream as live crawl URLs.
   local gau_raw="${urls_logs}/gau_raw.txt"
   : > "$gau_raw"
   : > "$gau_errors"
@@ -735,6 +746,8 @@ _run_historical_urls() {
 }
 
 _run_uro_dedup() {
+  # Remove duplicate URLs before later tools probe them, reducing repeated
+  # requests without narrowing the set of unique endpoints.
   cat "$live_http_urls" "$katana_urls" "$hist_merged" 2>/dev/null \
     | grep -E '^https?://' \
     | tr -d '\r' \
@@ -774,6 +787,8 @@ _run_uro_dedup() {
 }
 
 _run_js_pipeline() {
+  # Select in-scope JavaScript references, prioritize one file per host, then
+  # fetch/beautify scripts and extract endpoints and secret findings.
   # Prioritize live crawled JS URLs before historical JS URLs; enforce strict scope filtering & precompute fetch metadata.
   local js_fetch_plan="${stage_tmp}/js_fetch_plan.tsv"
   python3 - "$katana_urls" "$hist_merged" "$scope_domains" "$target" "$js_urls_file" "$js_fetch_plan" "$max_js_download" <<'PY'
@@ -1491,6 +1506,8 @@ PY
 }
 
 _run_ffuf_vhosts() {
+  # Test each unique origin with a profile-sized vhost list and retain the
+  # originating web URL alongside every match for downstream verification.
   local vhost_src="${KARTOOS_WORDLISTS}/subdomain discovery.txt"
   local vhost_wl="${stage_tmp}/vhosts_wordlist.txt"
 
@@ -1563,6 +1580,8 @@ _run_ffuf_vhosts() {
 }
 
 _run_ffuf_directories() {
+  # Fuzz the root of every unique live origin, preserving host attribution while
+  # the profile-sized path list bounds requests per origin.
   local dir_src="${KARTOOS_WORDLISTS}/web directory discovery.txt"
   local dir_wl="${stage_tmp}/directory_wordlist.txt"
   local dir_targets="${stage_tmp}/ffuf_directory_targets.txt"
@@ -1684,6 +1703,8 @@ PY
 }
 
 _run_x8_params() {
+  # Keep passive parameter names even if x8 has no targets, then test a
+  # prioritized URL per host with the profile's hidden-parameter dictionary.
   local params_src="${KARTOOS_WORDLISTS}/hidden parameters.txt"
   local params_wl="${stage_tmp}/params_wordlist.txt"
 
@@ -1915,6 +1936,8 @@ PY
 }
 
 _run_kiterunner_api() {
+  # Apply Kiterunner's phased route corpus to every unique host/port and convert
+  # structured responses into API endpoint leads.
   local kr_src="${KARTOOS_KITERUNNER_WORDLIST:-/opt/kiterunner/routes-small.kite}"
   if [[ ! -s "$live_http_urls" || ! -s "$kr_src" ]]; then
     kartoos_ui_tool_skip "kr"
@@ -2011,6 +2034,8 @@ PY
 }
 
 _consolidate_surface_and_graphql() {
+  # Combine crawl, JS, API, and path endpoints with their source/host mappings;
+  # invoke GraphQL checks only when earlier stages produced GraphQL leads.
   # Consolidate all URLs, API endpoints, and GraphQL leads using source JS origin mapping first.
   python3 - \
     "$all_urls_file" "$js_endpoints_map" "$js_endpoints_file" "$kr_api_jsonl" "$live_http_urls" "$ffuf_directories_jsonl" \
@@ -2238,6 +2263,8 @@ PY
 }
 
 _partition_stage4_by_host() {
+  # Split the consolidated crawl artifacts into per-host folders while keeping
+  # the aggregate files used by later stages.
   python3 - \
     "$target" "$scope_domains" "$urls_hosts_dir" "$content_hosts_dir" "$js_hosts_dir" \
     "$all_urls_file" "$katana_urls" "$katana_forms" "$katana_tech" \

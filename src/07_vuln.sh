@@ -7,6 +7,9 @@ source "${SCRIPT_DIR}/lib/flags.sh"
 
 init_kartoos_stage "07_vuln" "Vulnerability scanning (nuclei, nikto, subzy, interactsh)" "$@" || exit $?
 
+# Prepare separate web, template, and takeover inventories so HTTP scanners
+# receive responsive URLs while DNS takeover checks retain every subdomain.
+
 if [[ "$KARTOOS_NO_VULN" -eq 1 ]]; then
   if [[ "${KARTOOS_ORCHESTRATOR:-0}" -eq 0 ]]; then
     kartoos_ui_module_skip "07_vuln"
@@ -162,6 +165,8 @@ if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
 fi
 
 _prepare_vuln_targets() {
+  # Combine verified hosts, service URLs, crawl/API leads, and DNS-only names;
+  # limit extra URL candidates without cutting the baseline host inventory.
   # 1. Base live web targets from Stage 1 httpx, Stage 3 services, and resolvable Stage 4 vhosts
   local -a svc_sources=()
   if [[ -d "${scans_dir}/hosts" ]]; then
@@ -430,6 +435,8 @@ _start_interactsh_deep() {
 }
 
 _run_nuclei() {
+  # Choose templates by profile, scan the prepared targets, and normalize the
+  # JSONL findings into severity and per-host reports.
   if [[ ! -s "$nuclei_targets" ]] || ! command -v nuclei >/dev/null 2>&1; then
     kartoos_ui_tool_skip "nuclei"
     return 0
@@ -599,6 +606,8 @@ PY
 }
 
 _run_nikto() {
+  # Audit every live web origin sequentially so each result stays attributable
+  # to its host and any completed host report is retained.
   if [[ "$KARTOOS_MODE" == "quick" || ! -s "$web_targets" ]] || ! command -v nikto >/dev/null 2>&1; then
     kartoos_ui_tool_skip "nikto"
     return 0
@@ -712,6 +721,8 @@ PY
 }
 
 _run_subzy() {
+  # Check the full DNS inventory for dangling provider signatures because a
+  # takeover candidate may not respond to HTTP probing.
   if [[ "$KARTOOS_MODE" == "quick" || ! -s "$subzy_targets" ]] || ! command -v subzy >/dev/null 2>&1; then
     kartoos_ui_tool_skip "subzy"
     return 0
@@ -780,6 +791,8 @@ PY
 }
 
 _consolidate_and_partition_vulns() {
+  # Merge tool-specific findings into a severity-sorted aggregate and host
+  # folders while leaving the original scanner artifacts under logs/.
   python3 - \
     "$vuln_summary" "$vuln_hosts" \
     "$nuclei_findings" "$nikto_findings" "$subzy_findings" "$interactsh_callbacks" <<'PY'

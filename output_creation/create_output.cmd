@@ -1,6 +1,7 @@
 @echo off
 setlocal
 
+rem Thin Windows wrapper that forwards setup arguments to the PowerShell helper.
 set "SCRIPT_DIR=%~dp0"
 where powershell.exe >nul 2>nul
 if errorlevel 1 (

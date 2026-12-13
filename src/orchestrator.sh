@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The orchestrator validates one target, creates shared run/control state, and
+# executes the seven stage scripts in order while keeping partial results usable.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=src/lib/flags.sh
 source "${SCRIPT_DIR}/lib/flags.sh"
@@ -23,6 +25,8 @@ KARTOOS_IN_STAGE=0
 KARTOOS_CENTRAL_PAUSE=0
 
 _cleanup_orchestrator() {
+  # The orchestrator owns the shared controls directory and also tears down API
+  # config material if the process exits before the normal stage cleanup path.
   _kartoos_restore_pause_tty
   rm -rf -- "${KARTOOS_CTRL_DIR}"
   if declare -F cleanup_kartoos_api_configs >/dev/null 2>&1; then
@@ -32,6 +36,8 @@ _cleanup_orchestrator() {
 trap '_cleanup_orchestrator' EXIT
 
 _orchestrator_sigint() {
+  # Outside a stage, interpret the two-press Ctrl+C gesture centrally; stages
+  # handle the first press themselves so they can stop only the active tool.
   if [[ "${KARTOOS_IN_STAGE:-0}" -eq 1 ]]; then
     # Stage script handles single Ctrl+C (skip tool) and writes abort marker on double Ctrl+C.
     return 0
@@ -91,6 +97,8 @@ idx=0
 failed_count=0
 aborted=0
 for entry in "${stages[@]}"; do
+  # Stages are deliberately sequential because each one enriches files that
+  # later stages use as their complete target inventory.
   idx=$((idx + 1))
   IFS='|' read -r stage_script mod_name <<< "$entry"
   mod_label="${idx}/${total_stages} ${mod_name}"
