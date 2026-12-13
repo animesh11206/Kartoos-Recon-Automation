@@ -55,18 +55,11 @@ Controls (interactive terminal):
   Tool status rows update in place on a terminal; ANSI-free statuses go to run.log.
 
 Command time limits:
-  Each external tool has a maximum run time. A timed-out command and its child
-  processes are stopped, partial results are kept, and later stages continue.
+  Commands outside crawling have no wall-clock cap. They stop after 10 minutes
+  without output or file progress; available partial results are kept.
+  Crawling commands use a 4-hour idle watchdog and generous per-host backstops.
   Long commands show elapsed time and available request/host counts in the live
-  status row. Result-streaming tools stop after a period without file progress;
-  Amass and stats-enabled DNS, HTTP, and crawl steps use shorter limits.
-  Finding-only tools use wall-clock caps. Stats-enabled brute-force jobs also
-  report progress and stop after an idle interval.
-  When available, processed-host/request counts appear in the live status row.
-  Tools without a profile-specific cap have a 15-minute maximum by default.
-  A command with useful output or measured progress at its wall-clock cap keeps
-  its partial results. Target-based caps grow with input size where supported;
-  progress-aware commands stop after an idle period instead of appearing stuck.
+  status row. Per-request network timeouts and request-rate limits still apply.
 
 Examples:
   ./kartoos example.com --quick --no-portscan

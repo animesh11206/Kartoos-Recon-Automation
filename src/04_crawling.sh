@@ -351,6 +351,18 @@ if [[ "${KARTOOS_LOW_BANDWIDTH:-0}" -eq 1 ]]; then
   gitleaks_timeout=90
 fi
 
+# Crawling jobs can legitimately take hours across large host inventories.
+# Idle detection is the normal stop condition; these are generous backstops.
+katana_base_crawl_seconds=7200
+katana_hard_timeout=14400
+gau_hard_timeout=14400
+xnl_timeout=7200
+jsluice_file_timeout=300
+ffuf_vhost_maxtime=7200
+ffuf_directory_maxtime=7200
+x8_per_url_timeout=3600
+kr_timeout=7200
+
 _prepare_seeds() {
   # Build live HTTP base URLs from Stage 1 httpx_alive.txt AND any non-80/443 web ports from Stage 3.
   if [[ -s "$stage1_httpx" ]]; then
@@ -898,7 +910,7 @@ PY
     mkdir -p "$b_dir"
     rm -f -- "$tmp_raw" "$tmp_part" "$b_file" "$error_file" "$result_file" "$result_tmp"
 
-    KARTOOS_ACTIVE_TOOL="js-fetch" _kartoos_run_controlled timeout -k 2 15 \
+    KARTOOS_ACTIVE_TOOL="js-fetch" _kartoos_run_controlled timeout -k 2 300 \
       python3 "$js_fetch_helper" "$js_url" "$scope_domains" "$target" "$tmp_raw" 2>"$error_file" || fetch_rc=$?
     if kartoos_tool_was_interrupted "$fetch_rc"; then
       status="interrupted"
@@ -2150,7 +2162,7 @@ PY
     idx=$((idx + 1))
     local part_out="${stage_tmp}/gql_${idx}.json"
     local gql_rc=0
-    _kartoos_run_controlled timeout -k 3 45 graphql-cop -t "$gql_url" -o json </dev/null > "$part_out" 2>/dev/null || gql_rc=$?
+    _kartoos_run_controlled timeout -k 3 3600 graphql-cop -t "$gql_url" -o json </dev/null > "$part_out" 2>/dev/null || gql_rc=$?
     if kartoos_tool_was_interrupted "$gql_rc"; then
       gql_interrupted=1
       if [[ -s "$part_out" ]] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d, list)' "$part_out" >/dev/null 2>&1; then

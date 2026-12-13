@@ -261,36 +261,24 @@ _run_port_and_service_scan() {
     printf '%s\n' "$target" > "$scan_targets"
   fi
 
-  local naabu_timeout=360
   local naabu_rate=25
-  local nmap_timeout=270
-  local nmap_total_timeout=7200
   local -a naabu_mode_args=(-tp 1000)
-  local -a nmap_mode_args=(-sV --version-intensity 5 --host-timeout 4m)
+  local -a nmap_mode_args=(-sV --version-intensity 5)
   case "$KARTOOS_MODE" in
     quick)
-      naabu_timeout=180
       naabu_rate=100
-      nmap_timeout=150
-      nmap_total_timeout=600
       naabu_mode_args=(-tp 100)
-      nmap_mode_args=(-sV --version-intensity 0 --max-retries 1 --host-timeout 45s --stats-every 10s)
+      nmap_mode_args=(-sV --version-intensity 0 --max-retries 1 --stats-every 10s)
       ;;
     standard)
-      naabu_timeout=360
       naabu_rate=100
-      nmap_timeout=270
-      nmap_total_timeout=7200
       naabu_mode_args=(-tp 1000)
-      nmap_mode_args=(-sV --version-intensity 5 --host-timeout 4m --stats-every 10s)
+      nmap_mode_args=(-sV --version-intensity 5 --stats-every 10s)
       ;;
     deep)
-      naabu_timeout=720
       naabu_rate=100
-      nmap_timeout=510
-      nmap_total_timeout=14400
       naabu_mode_args=(-tp full)
-      nmap_mode_args=(-sV -sC --version-intensity 7 --host-timeout 8m --stats-every 10s)
+      nmap_mode_args=(-sV -sC --version-intensity 7 --stats-every 10s)
       ;;
   esac
 
@@ -307,7 +295,7 @@ _run_port_and_service_scan() {
   : > "$naabu_progress"
   : > "$naabu_errors"
   kartoos_ui_tool_start "naabu"
-  KARTOOS_ACTIVE_TOOL=naabu KARTOOS_TOOL_TIMEOUT="$naabu_timeout" KARTOOS_PROGRESS_DETAIL_FILE="$naabu_progress" \
+  KARTOOS_ACTIVE_TOOL=naabu KARTOOS_PROGRESS_DETAIL_FILE="$naabu_progress" \
   kartoos_run_tool python3 "${SCRIPT_DIR}/lib/naabu_monitor.py" "$naabu_progress" \
     "http://127.0.0.1:${naabu_metrics_port}/metrics" 5 -- \
     naabu -l "$scan_targets" "${naabu_mode_args[@]}" -s c -duc -nc -silent -mp "$naabu_metrics_port" -no-stdin \
@@ -410,15 +398,6 @@ _run_port_and_service_scan() {
     while IFS=$'\t' read -r address_family dedup_ports batch_hosts batch_host_count; do
       [[ "${KARTOOS_TOOL_INTERRUPTED:-0}" -eq 1 ]] && break
       [[ -z "$dedup_ports" || -z "$batch_hosts" ]] && continue
-      local nmap_remaining=$(( nmap_total_timeout - (SECONDS - nmap_started_at) ))
-      if (( nmap_remaining <= 0 )); then
-        nmap_timed_out=1
-        nmap_failed=1
-        nmap_rc=124
-        break
-      fi
-      local nmap_current_timeout="$nmap_timeout"
-      (( nmap_remaining < nmap_current_timeout )) && nmap_current_timeout="$nmap_remaining"
       idx=$((idx + 1))
       local -a nmap_group_targets=()
       read -r -a nmap_group_targets <<< "$batch_hosts"
@@ -431,10 +410,10 @@ _run_port_and_service_scan() {
         "$nmap_hosts_done" "$nmap_hosts_total" "$idx" "$nmap_batches_total" "$batch_host_count" \
         "$batch_port_count" \
         >> "$nmap_progress"
-      kartoos_ui_tool_heartbeat "nmap" "$((SECONDS - nmap_started_at))" "$nmap_total_timeout" "$nmap_progress"
+      kartoos_ui_tool_heartbeat "nmap" "$((SECONDS - nmap_started_at))" 0 "$nmap_progress"
       local per_rc=0
       KARTOOS_PROGRESS_DETAIL_FILE="$nmap_progress" \
-      _kartoos_run_controlled timeout -k 3 "$nmap_current_timeout" nmap -Pn -n --open "${ip6_arg[@]}" "${nmap_hostgroup_args[@]}" "${nmap_mode_args[@]}" \
+      _kartoos_run_controlled nmap -Pn -n --open "${ip6_arg[@]}" "${nmap_hostgroup_args[@]}" "${nmap_mode_args[@]}" \
         -p "$dedup_ports" "${nmap_group_targets[@]}" -oN - -oX "$nmap_xml_file" >> "$nmap_raw" 2>>"$nmap_progress" || per_rc=$?
       if kartoos_tool_was_interrupted "$per_rc"; then
         nmap_rc=130
@@ -453,26 +432,22 @@ _run_port_and_service_scan() {
       nmap_hosts_done=$((nmap_hosts_done + batch_host_count))
       printf 'Hosts: %s/%s finished | batch %s/%s\n' \
         "$nmap_hosts_done" "$nmap_hosts_total" "$idx" "$nmap_batches_total" >> "$nmap_progress"
-      kartoos_ui_tool_heartbeat "nmap" "$((SECONDS - nmap_started_at))" "$nmap_total_timeout" "$nmap_progress"
+      kartoos_ui_tool_heartbeat "nmap" "$((SECONDS - nmap_started_at))" 0 "$nmap_progress"
     done < "$nmap_batches"
   else
     local nmap_fallback_xml="${scans_logs}/nmap_fallback.xml"
-    local fallback_timeout
     local fallback_target_count
     fallback_target_count="$(wc -l < "$scan_targets" | tr -d '[:space:]')"
-    fallback_timeout=$(( nmap_timeout * fallback_target_count ))
-    (( fallback_timeout > 0 )) || fallback_timeout="$nmap_timeout"
-    (( fallback_timeout <= nmap_total_timeout )) || fallback_timeout="$nmap_total_timeout"
     printf 'Targets: 0/%s | fallback top-100 scan\n' "$fallback_target_count" > "$nmap_progress"
-    kartoos_ui_tool_heartbeat "nmap" "$((SECONDS - nmap_started_at))" "$fallback_timeout" "$nmap_progress"
-    KARTOOS_TOOL_TIMEOUT="$fallback_timeout" KARTOOS_PROGRESS_DETAIL_FILE="$nmap_progress" \
-    _kartoos_run_controlled timeout -k 3 "$fallback_timeout" nmap -Pn -n --open --top-ports 100 "${nmap_mode_args[@]}" -iL "$scan_targets" -oN "$nmap_raw" -oX "$nmap_fallback_xml" >/dev/null 2>>"$nmap_progress" || nmap_rc=$?
+    kartoos_ui_tool_heartbeat "nmap" "$((SECONDS - nmap_started_at))" 0 "$nmap_progress"
+    KARTOOS_PROGRESS_DETAIL_FILE="$nmap_progress" \
+    _kartoos_run_controlled nmap -Pn -n --open --top-ports 100 "${nmap_mode_args[@]}" -iL "$scan_targets" -oN "$nmap_raw" -oX "$nmap_fallback_xml" >/dev/null 2>>"$nmap_progress" || nmap_rc=$?
     if kartoos_tool_was_timed_out "$nmap_rc"; then
-      printf 'Targets: scan hit its %ss time cap; partial XML retained\n' "$fallback_timeout" >> "$nmap_progress"
+      printf 'Targets: idle watchdog stopped the scan; partial XML retained\n' >> "$nmap_progress"
     else
       printf 'Targets: fallback scan finished\n' >> "$nmap_progress"
     fi
-    kartoos_ui_tool_heartbeat "nmap" "$((SECONDS - nmap_started_at))" "$fallback_timeout" "$nmap_progress"
+    kartoos_ui_tool_heartbeat "nmap" "$((SECONDS - nmap_started_at))" 0 "$nmap_progress"
     if [[ -s "$nmap_fallback_xml" ]]; then
       nmap_xml_files+=("$nmap_fallback_xml")
     fi

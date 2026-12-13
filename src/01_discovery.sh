@@ -421,7 +421,6 @@ _run_passive_subdomains() {
     local cs_out="${sub_logs}/certspotter_fallback.txt"
     local cs_rc=0
     local cs_json_ok=0 cs_page_count=0 cs_page_limit=1 cs_after=""
-    local cs_total_timeout=600 cs_started_at="$SECONDS"
     local -a cs_auth_args=()
     if [[ -n "${CERTSPOTTER_API_KEY:-}" ]]; then
       local cs_auth_config="${stage_tmp}/certspotter-curl.conf"
@@ -435,13 +434,7 @@ _run_passive_subdomains() {
     : > "$cs_out"
     : > "$cs_rows"
     while (( cs_page_count < cs_page_limit )) && [[ "$cs_rc" -eq 0 ]]; do
-      local cs_remaining=$(( cs_total_timeout - (SECONDS - cs_started_at) ))
-      if (( cs_remaining <= 0 )); then
-        cs_rc=124
-        break
-      fi
       local cs_page_timeout=60
-      (( cs_remaining < cs_page_timeout )) && cs_page_timeout="$cs_remaining"
       local -a cs_args=(
         timeout -k 3 "$cs_page_timeout" curl -fsSL --connect-timeout 15
         --max-time "$cs_page_timeout" --retry 2 --retry-delay 2 --get
@@ -529,16 +522,13 @@ _run_passive_subdomains() {
   local amass_diagnostics="${sub_logs}/amass_diagnostics.log"
   local amass_stall_marker="${stage_tmp}/amass_stalled.seconds"
   local am_rc=0
-  # Amass can keep draining graph/database work after its internal limit fires.
-  # Leave it a five-minute flush window so useful graph output is not cut off.
-  local amass_hard_timeout=$(( amass_timeout_mins * 60 + 300 ))
   mkdir -p "$amass_dir"
   : > "$amass_raw"
   : > "$amass_console"
   : > "$amass_diagnostics"
   rm -f "$amass_stall_marker"
   kartoos_ui_tool_start "amass"
-  KARTOOS_TOOL_TIMEOUT="$amass_hard_timeout" \
+  KARTOOS_TOOL_TIMEOUT=0 \
   KARTOOS_PROGRESS_FILES="${amass_dir}/amass.log|${amass_dir}/amass.sqlite|${amass_diagnostics}|${amass_raw}|${amass_console}" \
   KARTOOS_PROGRESS_DETAIL_FILE="$amass_diagnostics" \
   KARTOOS_STALL_TIMEOUT="$amass_stall_timeout" KARTOOS_STALL_MARKER="$amass_stall_marker" \
@@ -546,7 +536,7 @@ _run_passive_subdomains() {
     -trf "${KARTOOS_WORDLISTS}/resolvers-trusted.txt" \
     -rf "${KARTOOS_WORDLISTS}/resolvers.txt" \
     -passive -dns-qps "$amass_dns_queries" \
-    -timeout "$amass_timeout_mins" -log "$amass_diagnostics" -nocolor -dir "$amass_dir" \
+    -log "$amass_diagnostics" -nocolor -dir "$amass_dir" \
     -o "$amass_raw" >"$amass_console" 2>&1 || am_rc=$?
   if [[ -s "$amass_diagnostics" ]]; then
     cp -f "$amass_diagnostics" "${sub_logs}/amass_errors.log"

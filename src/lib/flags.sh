@@ -378,11 +378,11 @@ kartoos_ui_tool_heartbeat() {
 kartoos_ui_tool_watchdog() {
   local tool="$1" elapsed_s="${2:-0}" idle_s="${3:-0}"
   local elapsed_m=$((elapsed_s / 60)) idle_m=$((idle_s / 60))
-  local detail="no file progress for ${idle_m}m; stopping command after ${elapsed_m}m"
+  local detail="no output or file progress for ${idle_m}m; stopping command after ${elapsed_m}m"
   _kartoos_ui_event timeout "$tool" "$detail"
   [[ "${KARTOOS_DASHBOARD_MODE:-0}" -eq 1 ]] && return 0
   local text
-  printf -v text '  [~] %-18s no progress for %dm; stopping' "$tool" "$idle_m"
+  printf -v text '  [~] %-18s no output for %dm; stopping' "$tool" "$idle_m"
   if [[ "${KARTOOS_PARALLEL_GROUP:-0}" -eq 1 && -t 1 ]]; then
     _kartoos_ui_update_parallel_line "$KARTOOS_CLR_YELLOW" "$text" 0 || true
   elif [[ "${KARTOOS_UI_TOOL_LIVE:-0}" -eq 1 && -t 1 ]]; then
@@ -942,9 +942,9 @@ check_target_dns() {
   local resolved=""
 
   if command -v dnsx >/dev/null 2>&1; then
-    resolved="$(printf '%s\n' "$lookup_host" | timeout -k 2 15 dnsx -silent -a -aaaa -ns -soa -retry 1 -timeout 3s 2>/dev/null || true)"
+    resolved="$(printf '%s\n' "$lookup_host" | dnsx -silent -a -aaaa -ns -soa -retry 1 -timeout 3s 2>/dev/null || true)"
   elif command -v getent >/dev/null 2>&1; then
-    resolved="$(timeout -k 2 10 getent hosts "$lookup_host" 2>/dev/null || true)"
+    resolved="$(getent hosts "$lookup_host" 2>/dev/null || true)"
   else
     return 0
   fi

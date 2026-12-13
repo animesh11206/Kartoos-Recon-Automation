@@ -366,12 +366,21 @@ _kartoos_stop_controlled_child() {
 }
 
 _kartoos_progress_snapshot() {
-  local path
+  local path metadata content_sig
   [[ -n "${KARTOOS_PROGRESS_FILES:-}" ]] || return 0
   while IFS= read -r path; do
     [[ -n "$path" ]] || continue
-    if [[ -e "$path" ]]; then
-      stat -Lc '%n:%s:%Y' -- "$path" 2>/dev/null || true
+    if [[ -d "$path" ]]; then
+      # Directory timestamps change when a crawler writes a new artifact.
+      stat -Lc '%n:dir:%s:%Y' -- "$path" 2>/dev/null || true
+    elif [[ -f "$path" ]]; then
+      # Ignore mtime-only rewrites: monitoring helpers may refresh an unchanged
+      # status file forever. Size and recent content must actually change.
+      metadata="$(stat -Lc '%s' -- "$path" 2>/dev/null || true)"
+      content_sig="$(tail -c 512 -- "$path" 2>/dev/null | cksum | cut -d ' ' -f 1)"
+      printf '%s:file:%s:%s\n' "$path" "$metadata" "$content_sig"
+    elif [[ -e "$path" ]]; then
+      stat -Lc '%n:%s' -- "$path" 2>/dev/null || true
     else
       printf '%s:missing\n' "$path"
     fi
@@ -394,7 +403,7 @@ _kartoos_controlled_tick() {
       if [[ -n "${KARTOOS_STALL_MARKER:-}" ]]; then
         printf '%s\n' "$idle_for" > "$KARTOOS_STALL_MARKER" 2>/dev/null || true
       fi
-      _kartoos_append_log "[watchdog] ${tool} made no file progress for ${idle_for}s; stopping it and keeping available partial output"
+      _kartoos_append_log "[watchdog] ${tool} produced no output or file progress for ${idle_for}s; stopping it and keeping available partial output"
       kartoos_ui_tool_watchdog "$tool" "$elapsed" "$idle_for"
       _kartoos_stop_controlled_child "$child_pid"
       return 124
@@ -417,10 +426,18 @@ _kartoos_controlled_tick() {
 _kartoos_run_controlled_inner() {
   local tty_state="" child_pid="" key="" rc=0 paused=0 tty_interactive=0
   local command_started_at=0 heartbeat_at=0 check_at=0 last_progress_at=0 snapshot=""
-  local stall_was_configured=0 progress_file="" fd=0 index=0 arg="" output_path="" tool_name=""
-  # Outside crawling, ignore wall-clock timeout wrappers. Those stages stop
-  # only through user interruption or their configured no-progress watchdog.
-  if [[ "${KARTOOS_CURRENT_STAGE:-}" != "04_crawling" && "${KARTOOS_CURRENT_STAGE:-}" != "06_screenshots" && "${1:-}" == "timeout" ]]; then
+  local progress_file="" fd=0 index=0 arg="" output_path=""
+  # Keep generous wall-clock backstops only for crawler/network enumeration
+  # commands. Other stages rely on the no-progress watchdog and user controls.
+  local keep_crawler_cap=0
+  local long_crawl_idle=0
+  case "${KARTOOS_ACTIVE_TOOL:-}" in
+    katana|gau|ffuf*|x8|kr|graphql-cop|js-fetch|jsluice|xnlinkfinder) keep_crawler_cap=1 ;;
+  esac
+  case "${KARTOOS_ACTIVE_TOOL:-}" in
+    katana|gau|ffuf*|x8|kr|graphql-cop|js-fetch|jsluice|xnlinkfinder|gowitness) long_crawl_idle=1 ;;
+  esac
+  if (( ! keep_crawler_cap )) && [[ "${1:-}" == "timeout" ]]; then
     shift
     while (( $# > 0 )); do
       case "$1" in
@@ -432,11 +449,16 @@ _kartoos_run_controlled_inner() {
     done
   fi
   local KARTOOS_TOOL_TIMEOUT="${KARTOOS_TOOL_TIMEOUT:-0}"
+  (( keep_crawler_cap )) || KARTOOS_TOOL_TIMEOUT=0
   local -a watch_args=("$@")
   local -a watched_files=()
-  [[ -n "${KARTOOS_STALL_TIMEOUT+x}" ]] && stall_was_configured=1
   local KARTOOS_PROGRESS_FILES="${KARTOOS_PROGRESS_FILES:-}"
   local KARTOOS_STALL_TIMEOUT="${KARTOOS_STALL_TIMEOUT:-0}"
+  local minimum_idle_timeout=600
+  (( long_crawl_idle )) && minimum_idle_timeout=14400
+  if [[ ! "$KARTOOS_STALL_TIMEOUT" =~ ^[0-9]+$ ]] || (( KARTOOS_STALL_TIMEOUT < minimum_idle_timeout )); then
+    KARTOOS_STALL_TIMEOUT="$minimum_idle_timeout"
+  fi
 
   # Direct callers often wrap a command with GNU timeout rather than
   # kartoos_run_tool. Derive the UI's maximum from that actual wrapper so a
@@ -460,51 +482,32 @@ _kartoos_run_controlled_inner() {
     fi
   fi
 
-  # Automatically watch regular output files for commands that stream useful
-  # results. Finding-only scanners and wordlist/brute-force jobs are excluded:
-  # an empty result file is valid for those tools, and their wall-clock caps
-  # remain the safety limit.
-  if (( ! stall_was_configured )); then
-    case "${KARTOOS_ACTIVE_TOOL:-}" in
-      *brute*|alterx+dnsx|ffuf*|x8|kr) tool_name="excluded" ;;
-      *)
-        for arg in "${watch_args[@]}"; do
-          case "${arg##*/}" in
-            dnsx|shuffledns|ffuf|gobuster|feroxbuster|dirsearch|wfuzz|nuclei|naabu|masscan|nmap|gowitness|gitleaks|trufflehog|cloud_enum)
-              tool_name="excluded"
-              break
-              ;;
-          esac
-          if [[ -n "$tool_name" ]]; then break; fi
-        done
+  # Watch redirected output and named result files for every tool, including
+  # finding-only scanners: their stats or result stream is the activity signal.
+  for fd in 1 2; do
+    progress_file="/proc/${BASHPID}/fd/${fd}"
+    [[ -f "$progress_file" ]] && watched_files+=("$progress_file")
+  done
+  for ((index = 0; index < ${#watch_args[@]}; index++)); do
+    case "${watch_args[index]}" in
+      -o|--output|-output|--output-file|-jle)
+        output_path="${watch_args[index+1]:-}"
+        [[ -n "$output_path" && "$output_path" != -* ]] && watched_files+=("$output_path")
+        ;;
+      -l)
+        if [[ "${KARTOOS_ACTIVE_TOOL:-}" == "cloud_enum" ]]; then
+          output_path="${watch_args[index+1]:-}"
+          [[ -n "$output_path" && "$output_path" != -* ]] && watched_files+=("$output_path")
+        fi
         ;;
     esac
-    if [[ "$tool_name" != "excluded" ]]; then
-      # The command may write progress to a redirected stream or to a named
-      # output option. /proc fd paths are dereferenced by the snapshot helper.
-      for fd in 1 2; do
-        progress_file="/proc/${BASHPID}/fd/${fd}"
-        [[ -f "$progress_file" ]] && watched_files+=("$progress_file")
-      done
-      for ((index = 0; index < ${#watch_args[@]}; index++)); do
-        case "${watch_args[index]}" in
-          -o|--output|-output|--output-file)
-            output_path="${watch_args[index+1]:-}"
-            [[ -n "$output_path" && "$output_path" != -* ]] && watched_files+=("$output_path")
-            ;;
-        esac
-      done
-      for progress_file in "${watched_files[@]}"; do
-        case "|${KARTOOS_PROGRESS_FILES}|" in
-          *"|${progress_file}|"*) ;;
-          *) KARTOOS_PROGRESS_FILES="${KARTOOS_PROGRESS_FILES:+${KARTOOS_PROGRESS_FILES}|}${progress_file}" ;;
-        esac
-      done
-      if (( ${#watched_files[@]} > 0 )); then
-        KARTOOS_STALL_TIMEOUT="${KARTOOS_DEFAULT_STALL_TIMEOUT:-300}"
-      fi
-    fi
-  fi
+  done
+  for progress_file in "${watched_files[@]}"; do
+    case "|${KARTOOS_PROGRESS_FILES}|" in
+      *"|${progress_file}|"*) ;;
+      *) KARTOOS_PROGRESS_FILES="${KARTOOS_PROGRESS_FILES:+${KARTOOS_PROGRESS_FILES}|}${progress_file}" ;;
+    esac
+  done
   export KARTOOS_PROGRESS_FILES KARTOOS_STALL_TIMEOUT
 
   # For a concurrent command group, the parent owns the keyboard. Child
